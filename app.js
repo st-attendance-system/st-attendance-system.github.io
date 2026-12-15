@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215m';
+} from './lib.js?v=1215n';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -37,6 +37,15 @@ function defaultMonth() {
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const holidaySet = () => new Set(S.calendar.holidays.map((h) => h.date));
+// الدوام المرن: موظفين هالأقسام شفتهم تلقائي (يبدأ 7:30 إلى 9:30 وينتهي 15:30 إلى 17:30)، والأدمن يغيّر الأقسام من الإعدادات
+const FLEX_DEFAULT = ['Support', 'Performance', 'QA', 'CI'];
+const FLEX_LABEL = 'مرن 7:30-9:30 / 15:30-17:30';
+const flexSections = () => (Array.isArray(S.calendar.flexSections) ? S.calendar.flexSections : FLEX_DEFAULT);
+// فرق داخل الأقسام المرنة شغلها شفتات (مثل فريق التوزيع في الأداء). الأدمن يغيرها من الإعدادات
+const FLEX_EXCEPT_DEFAULT = ['Performance|Distribution'];
+const flexExceptTeams = () => (Array.isArray(S.calendar.flexExceptTeams) ? S.calendar.flexExceptTeams : FLEX_EXCEPT_DEFAULT);
+const isFlex = (e) => !!e && flexSections().includes(e.sheet) && !flexExceptTeams().includes(`${e.group || e.sheet}|${e.team || ''}`);
+const shiftOf = (e, pk) => (isFlex(e) ? FLEX_LABEL : (pk && e.shifts?.[pk]) || '');
 const holidayName = (k) => (S.calendar.holidays.find((h) => h.date === k) || {}).name;
 // الأدوار: viewer اطلاع، editor مشرف (أقسامه)، head رئيس قسم (أقسامه)، manager حساب الإدارة (كل الأقسام)، admin أدمن
 const ROLE_AR = { admin: 'Admin', manager: 'Management', head: 'Section Head', editor: 'Supervisor', leader: 'Leader', viewer: 'Viewer' };
@@ -335,7 +344,7 @@ function subscribePending() {
 
 function render() {
   const v = $('view'); if (v.hidden) return;
-  const fn = { month: renderMonth, day: renderDay, dist: renderDist, coverage: renderCoverage, pending: renderPending, reqs: renderReqs, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
+  const fn = { month: renderMonth, day: renderDay, dist: renderDist, coverage: renderCoverage, rotation: renderRotation, pending: renderPending, reqs: renderReqs, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
   fn(v);
 }
 
@@ -598,7 +607,7 @@ function renderMonth(v) {
       body += `<tr class="${rowCls(e)}"><td class="name">${esc(e.nameAr)}</td><td class="jrole">${esc(jobRole(e))}</td>`;
       if (showsBalance(e)) { const b = balanceOf(e); body += `<td class="${balanceCls(b)}" data-bal="${esc(e.email)}">${esc(balanceText(b))}</td>`; } else body += '<td class="bal none"></td>';
       for (const c of cols) {
-        if (c.shift) body += `<td class="shift${canEditEmp(e) && shiftOpen(c.shift) ? ' can' : ''}" data-emp="${esc(e.email)}" data-period="${c.shift.key}">${esc(e.shifts?.[c.shift.key] || '')}</td>`;
+        if (c.shift) body += `<td class="shift${isFlex(e) ? ' flex' : canEditEmp(e) && shiftOpen(c.shift) ? ' can' : canRequest(e) ? ' rq' : ''}" ${!isFlex(e) && !(canEditEmp(e) && shiftOpen(c.shift)) && canRequest(e) ? 'title="الشفت مقفل: اضغط لطلب تغيير"' : ''} data-emp="${esc(e.email)}" data-period="${c.shift.key}" ${isFlex(e) ? 'title="دوام مرن: يبدأ بين 7:30 و 9:30 وينتهي بين 15:30 و 17:30"' : ''}>${esc(isFlex(e) ? 'مرن' : e.shifts?.[c.shift.key] || '')}</td>`;
         else body += cellHtml(e, c.date);
       }
       body += '</tr>';
@@ -616,6 +625,7 @@ function renderMonth(v) {
   v.querySelectorAll('td.cell.can').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date)));
   v.querySelectorAll('td.cell.rq').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date, true)));
   v.querySelectorAll('td.shift.can').forEach((td) => (td.onclick = () => openShiftDialog(td.dataset.emp, td.dataset.period)));
+  v.querySelectorAll('td.shift.rq').forEach((td) => (td.onclick = () => openShiftDialog(td.dataset.emp, td.dataset.period, true)));
   v.querySelectorAll('td[data-bal]').forEach((td) => (td.onclick = () => openBalanceDialog(td.dataset.bal)));
 }
 
@@ -793,21 +803,49 @@ async function openStatusDialog(empId, k, asReq = false) {
   dlg.showModal();
 }
 
-async function openShiftDialog(empId, periodKey) {
+// طلب تغيير شفت بعد قفل الفترة: نفس مسار طلب تعديل الحالة (المشرف/رئيس القسم يطلب بسبب، والإدارة توافق أو ترفض)
+async function createShiftRequest(emp, p, before, shift, lateReason) {
+  const ref = doc(collection(db, 'reqs')), batch = writeBatch(db);
+  const lastLogId = addLog(batch, { kind: 'request', path: `reqs/${ref.id}`, group: emp.group, empId: emp.email, date: p.from, keys: [], before: { shift: before }, after: { shift, period: p.key }, note: `طلب تغيير شفت بعد القفل (${p.name}): ${lateReason}` });
+  batch.set(ref, { kind: 'shift', group: emp.group, empId: emp.email, period: p.key, shift, before, lateReason, state: 'pending', by: S.me, at: serverTimestamp(), updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+  await batch.commit();
+}
+async function openShiftDialog(empId, periodKey, asReq = false) {
   const emp = S.employees.get(empId), p = S.calendar.periods.find((x) => x.key === periodKey);
   const form = $('dlgForm'), cur = emp.shifts?.[periodKey] || '';
   form.innerHTML = `<h3>شفت ${esc(emp.nameAr)}</h3><div class="muted">فترة ${esc(p.name)}: ${p.from} إلى ${p.to}</div>
+    ${asReq ? `<div class="reqnote">شفت هالفترة مقفل. التغيير يروح طلب للإدارة، وينطبق إذا وافقوا.${cur ? ` الشفت الحالي: <b>${esc(cur)}</b>` : ''}</div>` : ''}
     <label>الشفت<select name="shift"><option value=""></option>${S.calendar.shifts.map((s) => `<option ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
-    <div class="err" id="dlgErr"></div><div class="row"><button value="cancel">إلغاء</button><button id="dlgSave" class="primary">حفظ</button></div>`;
+    ${asReq ? '<label>سبب التغيير بعد القفل (إجباري، 200 حرف)<input name="lateReason" maxlength="200"></label>' : ''}
+    <div class="err" id="dlgErr"></div><div class="row"><button value="cancel">إلغاء</button><button id="dlgSave" class="primary">${asReq ? 'إرسال طلب تغيير' : 'حفظ'}</button></div>`;
   $('dlgSave').onclick = async (ev) => {
     ev.preventDefault();
-    const val = form.shift.value, batch = writeBatch(db);
+    const val = form.shift.value;
+    if (asReq) {
+      const lr = form.lateReason.value.trim();
+      const errs = [];
+      if (val === cur) errs.push('اختر شفت غير الحالي.');
+      if (lr.length < 3) errs.push('اكتب سبب التغيير بعد القفل.');
+      if (errs.length) { $('dlgErr').innerHTML = errs.map(esc).join('<br>'); return; }
+      $('dlgSave').disabled = true;
+      try { await createShiftRequest(emp, p, cur, val, lr); $('dlg').close(); toast('انرسل الطلب للإدارة. تشوف حالته في تبويب «طلبات التعديل».', 6000); }
+      catch (e) { $('dlgErr').textContent = friendlyError(e); $('dlgSave').disabled = false; }
+      return;
+    }
+    const batch = writeBatch(db);
     const key = `${empId}|${periodKey}`;
     const lastLogId = addLog(batch, { kind: 'shift', path: `shifts/${emp.sheet}`, group: emp.sheet, empId, date: p.from, keys: [key], before: { shift: cur }, after: { shift: val }, note: `فترة ${p.name}` });
     batch.update(doc(db, 'shifts', emp.sheet), new FieldPath('s', key), val, 'cells', [key], 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
     try { await batch.commit(); $('dlg').close(); toast('انحفظ'); } catch (e) { $('dlgErr').textContent = friendlyError(e); }
   };
   $('dlg').showModal();
+}
+// الإدارة تطبّق طلب شفت وافقت عليه
+async function applyShiftReq(r, emp, note) {
+  const batch = writeBatch(db), key = `${r.empId}|${r.period}`, p = S.calendar.periods.find((x) => x.key === r.period);
+  const lastLogId = addLog(batch, { kind: 'shift', path: `shifts/${emp.sheet}`, group: emp.sheet, empId: r.empId, date: p?.from || '', keys: [key], before: { shift: emp.shifts?.[r.period] || '' }, after: { shift: r.shift }, note });
+  batch.update(doc(db, 'shifts', emp.sheet), new FieldPath('s', key), r.shift, 'cells', [key], 'req', r.id, 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
+  await batch.commit();
 }
 
 // ---------------- شاشة اليوم ----------------
@@ -822,7 +860,7 @@ function renderDay(v) {
       if (eff) counts[eff.status] = (counts[eff.status] || 0) + 1;
       const si = eff && statusInfo(eff.status);
       const canRow = isWorkday(k, hs) && canCell(e, k, rec), rqRow = !canRow && canReqCell(e, k, rec);
-      rows += `<tr class="${rowCls(e)}${canRow ? ' can' : ''}${rqRow ? ' rq' : ''}" ${canRow || rqRow ? `data-emp="${esc(e.email)}"` : ''} ${rqRow ? 'data-rq="1" title="مقفل: اضغط لطلب تعديل"' : ''}><td>${esc(e.nameAr)} <span class="role">${esc(e.role)}</span></td><td>${esc(p ? e.shifts?.[p.key] || '' : '')}</td>
+      rows += `<tr class="${rowCls(e)}${canRow ? ' can' : ''}${rqRow ? ' rq' : ''}" ${canRow || rqRow ? `data-emp="${esc(e.email)}"` : ''} ${rqRow ? 'data-rq="1" title="مقفل: اضغط لطلب تعديل"' : ''}><td>${esc(e.nameAr)} <span class="role">${esc(e.role)}</span></td><td>${esc(shiftOf(e, p?.key))}</td>
         <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${eff.status}${eff.auto ? ' (تلقائي)' : ''}</span>` : `<span class="muted">${holidayName(k) || 'عطلة نهاية الأسبوع'}</span>`}</td>
         <td class="muted">${esc([rec?.sahl && 'سهل ' + rec.sahl, rec?.fromTime && `${rec.fromTime}–${rec.toTime}`, rec?.reason, rec?.taskRequest].filter(Boolean).join(' · '))}</td></tr>`;
     }
@@ -847,7 +885,7 @@ function distRows() {
     if (F.team && e.team !== F.team) continue;
     if (F.role && e.role !== F.role) continue;
     if (q && ![e.nameAr, e.nameEn, e.email].some((x) => String(x || '').toLowerCase().includes(q))) continue;
-    out.push({ e, st, auto: !!eff?.auto, shift: p ? e.shifts?.[p.key] || '' : '' });
+    out.push({ e, st, auto: !!eff?.auto, shift: shiftOf(e, p?.key) });
   }
   return out;
 }
@@ -941,6 +979,45 @@ function renderCoverage(v) {
   $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeRange(...monthEdges(S.month)); };
 }
 
+// ---------------- تبديل الشفتات (داشبورد بس) ----------------
+// الموظف ما يكون بنفس الشفت شهرين متتاليين: الخانة تتلوّن إذا الشفت نفس الشهر اللي قبله
+function renderRotation(v) {
+  const periods = S.calendar.periods || [], t = todayRiyadh();
+  const cur = periods.findIndex((p) => p.from <= t && t <= p.to);
+  const rf = S.rotF || (S.rotF = { sec: '', rep: false });
+  const sheets = sectionKeys().filter((sh) => !rf.sec || sh === rf.sec);
+  let body = '', repPeople = 0, repNow = 0;
+  const curKey = periods[cur]?.key, nextKey = periods[cur + 1]?.key;
+  for (const sh of sheets) {
+    const emps = empsOf(sh); if (!emps.length) continue;
+    let rows = '';
+    for (const e of emps) {
+      // المرنين ما يطلعون هنا (شفتهم ثابت)، فرق الشفتات داخل الأقسام المرنة تطلع
+      if (isFlex(e)) continue;
+      const flex = false;
+      let hasRep = false, cells = '';
+      periods.forEach((p, i) => {
+        const val = flex ? '' : e.shifts?.[p.key] || '', prev = i > 0 && !flex ? e.shifts?.[periods[i - 1].key] || '' : '';
+        const rep = !!val && val === prev;
+        if (rep) { hasRep = true; if (p.key === curKey || p.key === nextKey) repNow++; }
+        cells += `<td class="${rep ? 'rep' : ''}${p.key === curKey ? ' now' : ''}" ${rep ? `title="نفس شفت ${esc(periods[i - 1].name)}"` : ''}>${flex ? (i === 0 ? '<span class="muted">مرن</span>' : '') : esc(val || '')}</td>`;
+      });
+      if (hasRep) repPeople++;
+      if (rf.rep && !hasRep) continue;
+      rows += `<tr class="${rowCls(e)}"><td class="name">${esc(e.nameAr)} <span class="role">${esc(e.role || '')}</span></td>${cells}</tr>`;
+    }
+    if (rows) body += `<tr class="sec"><th colspan="${periods.length + 1}"><span class="t">${esc(sh)}${S.sections[sh]?.title ? ' – ' + esc(S.sections[sh].title) : ''}</span></th></tr>${rows}`;
+  }
+  const head = periods.map((p) => `<th class="${p.key === curKey ? 'now' : ''}">${esc(p.name)}</th>`).join('');
+  v.innerHTML = `${repPeople ? `<div class="ppalert"><div class="pphead">⚠ ${repPeople} ${repPeople === 1 ? 'موظف' : 'موظفين'} عندهم نفس الشفت شهرين متتاليين${repNow ? ` (${repNow} منها في الشهر الحالي أو الجاي)` : ''}.</div></div>` : '<div class="ppalert okalert">ما فيه أحد بنفس الشفت شهرين متتاليين.</div>'}
+    <div class="bar"><select id="rotSec">${sectionOptions()}</select><label><input type="checkbox" id="rotRep" ${rf.rep ? 'checked' : ''}> اللي عندهم تكرار بس</label>
+    <span class="muted">الخانة الحمراء: نفس شفت الشهر اللي قبله. الموظفين على الدوام المرن ما يطلعون هنا.</span></div>
+    <div class="gridwrap"><table class="grid rot"><thead><tr><th class="name">الاسم</th>${head}</tr></thead><tbody>${body || `<tr><td colspan="${periods.length + 1}" class="muted">ما فيه موظفين.</td></tr>`}</tbody></table></div>`;
+  $('rotSec').value = rf.sec;
+  $('rotSec').onchange = (ev) => { rf.sec = ev.target.value; render(); };
+  $('rotRep').onchange = (ev) => { rf.rep = ev.target.checked; render(); };
+}
+
 // ---------------- بانتظار الإثبات ----------------
 function renderPending(v) {
   const now = new Date();
@@ -973,24 +1050,25 @@ function reqDetail(r) {
   const c = r.cells?.[r.dates?.[0]] || {};
   return [c.sahl && `سهل ${c.sahl}${c.sahlDate ? ' (قُدّمت ' + c.sahlDate + ')' : ''}`, c.leaveNote, c.fromTime && `${c.fromTime}–${c.toTime}`, c.reason, c.taskRequest].filter(Boolean).join(' · ');
 }
-const reqDays = (r) => (r.dates || []).length > 1 ? `${r.dates[0]} إلى ${r.dates[r.dates.length - 1]} (${r.dates.length} يوم)` : (r.dates || [])[0] || '';
+const periodName = (k) => S.calendar.periods?.find((p) => p.key === k)?.name || k;
+const reqDays = (r) => r.kind === 'shift' ? `شفت فترة ${periodName(r.period)}` : (r.dates || []).length > 1 ? `${r.dates[0]} إلى ${r.dates[r.dates.length - 1]} (${r.dates.length} يوم)` : (r.dates || [])[0] || '';
 const tsText = (t) => t?.toDate ? t.toDate().toLocaleString('ar-SA-u-ca-gregory', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
 async function renderReqs(v) {
   if (!(seesAll() || ['editor', 'head'].includes(role()))) { v.innerHTML = ''; return; }
   const nm = (em) => S.employees.get(em)?.nameAr || em;
   const row = (r, act) => {
-    const si = statusInfo(r.status), [stt, cls] = REQ_ST[r.state] || [r.state, ''];
+    const si = r.kind === 'shift' ? null : statusInfo(r.status), [stt, cls] = REQ_ST[r.state] || [r.state, ''];
     return `<tr><td><span class="pill ${cls}">${stt}</span></td><td>${esc(nm(r.empId))}</td><td>${esc(r.group)}</td><td>${esc(reqDays(r))}</td>
-      <td><span class="pill" style="background:${si.color};color:${si.fg}">${esc(r.status)}</span> <span class="muted">${esc(reqDetail(r))}</span></td>
+      <td>${r.kind === 'shift' ? `تغيير الشفت: <span class="muted">${esc(r.before || 'فاضي')}</span> ← <b>${esc(r.shift || 'فاضي')}</b>` : `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(r.status)}</span> <span class="muted">${esc(reqDetail(r))}</span>`}</td>
       <td>${esc(r.lateReason)}</td><td title="${esc(r.by)}">${esc(nm(r.by))}<br><span class="muted">${esc(tsText(r.at))}</span></td>
       <td>${act ? `<div class="acts"><button class="primary" data-rok="${esc(r.id)}">موافقة</button><button class="danger" data-rno="${esc(r.id)}">رفض</button></div>`
         : r.state === 'rejected' ? `<b>سبب الرفض:</b> ${esc(r.rejectReason || '')}<br><span class="muted">${esc(nm(r.decidedBy))} · ${esc(tsText(r.decidedAt))}</span>`
         : r.state === 'approved' ? `<span class="muted">${esc(nm(r.decidedBy))} · ${esc(tsText(r.decidedAt))}</span>` : ''}</td></tr>`;
   };
-  const thead = '<thead><tr><th>الحالة</th><th>الموظف</th><th>القسم</th><th>الأيام</th><th>الحالة الجديدة</th><th>سبب التأخير</th><th>الطالب</th><th></th></tr></thead>';
+  const thead = '<thead><tr><th>الحالة</th><th>الموظف</th><th>القسم</th><th>الأيام / الفترة</th><th>التعديل المطلوب</th><th>سبب التأخير</th><th>الطالب</th><th></th></tr></thead>';
   if (!seesAll()) {
     const list = S.reqs || [];
-    v.innerHTML = `<p class="muted">طلبات تعديل الأيام المقفلة في أقسامك. ترسلها من خانة اليوم المقفل في الشهر أو اليوم، والإدارة توافق أو ترفض.</p>
+    v.innerHTML = `<p class="muted">طلبات تعديل الأيام والشفتات المقفلة في أقسامك. ترسلها من خانة اليوم أو الشفت المقفل في الشهر، والإدارة توافق أو ترفض.</p>
       ${list.length ? `<div class="tblwrap"><table class="list reqs">${thead}<tbody>${list.map((r) => row(r, false)).join('')}</tbody></table></div>` : '<p class="muted">ما فيه طلبات.</p>'}`;
     return;
   }
@@ -1003,13 +1081,23 @@ async function renderReqs(v) {
     ${hist.length ? `<div class="tblwrap"><table class="list reqs">${thead}<tbody>${hist.map((r) => row(r, false)).join('')}</tbody></table></div>` : '<p class="muted">—</p>'}</details>`;
   const decide = async (r, state, rejectReason) => {
     const batch = writeBatch(db), ref = doc(db, 'reqs', r.id);
-    const lastLogId = addLog(batch, { kind: 'request', path: `reqs/${r.id}`, group: r.group, empId: r.empId, date: r.dates[0], keys: [], before: { state: 'pending' }, after: { state }, note: state === 'approved' ? `موافقة على طلب ${nm(r.by)}` : `رفض طلب ${nm(r.by)}: ${rejectReason}` });
+    const lastLogId = addLog(batch, { kind: 'request', path: `reqs/${r.id}`, group: r.group, empId: r.empId, date: r.dates?.[0] || S.calendar.periods?.find((p) => p.key === r.period)?.from || '', keys: [], before: { state: 'pending' }, after: { state }, note: state === 'approved' ? `موافقة على طلب ${nm(r.by)}` : `رفض طلب ${nm(r.by)}: ${rejectReason}` });
     batch.update(ref, { state, decidedBy: S.me, decidedAt: serverTimestamp(), ...(rejectReason ? { rejectReason } : {}), updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
     await batch.commit();
   };
   v.querySelectorAll('[data-rok]').forEach((b) => (b.onclick = async () => {
     const r = pend.find((x) => x.id === b.dataset.rok), emp = S.employees.get(r.empId);
     if (!emp) return toast('الموظف مو موجود في القائمة');
+    if (r.kind === 'shift') {
+      if (!confirm(`موافقة على تغيير شفت ${nm(r.empId)} في فترة ${periodName(r.period)} إلى «${r.shift || 'فاضي'}»؟ التغيير ينطبق على طول وينكتب في السجل.`)) return;
+      b.disabled = true;
+      try {
+        await decide(r, 'approved');
+        await applyShiftReq(r, emp, `طلب تغيير شفت بعد القفل من ${nm(r.by)} (${r.lateReason}) – وافق ${nm(S.me)}`);
+        delete v.dataset.hist; toast('انقبل الطلب وتغيّر الشفت');
+      } catch (e) { b.disabled = false; toast(friendlyError(e) + ' – لو انقبل الطلب وما تغيّر الشفت كلم الأدمن.', 9000); }
+      return;
+    }
     if (!confirm(`موافقة على تعديل ${nm(r.empId)} إلى ${r.status} (${reqDays(r)})؟ التعديل ينطبق على طول وينكتب في السجل.`)) return;
     b.disabled = true;
     try {
@@ -1114,6 +1202,13 @@ async function renderAdmin(v) {
       <input id="lvDays" type="number" min="0" max="365" style="width:80px" placeholder="أيام"><label><input type="checkbox" id="lvNone"> بدون رصيد</label><button id="lvAdd" class="primary">حفظ الاستثناء</button></div>
     <p class="muted">ينخصم Vacation بس بالأيام التقويمية، و Pending Proof يطلع محجوز لين ينضاف رقم سهل أو يتحول Unexcused.</p>
    </div>
+   <div class="card"><h3>أقسام الدوام المرن</h3>
+    <p class="muted">موظفين هالأقسام شفتهم تلقائي «${esc(FLEX_LABEL)}» والقائد ما يختاره.</p>
+    <div class="bar">${secs.map((sh) => `<label><input type="checkbox" class="flexSec" value="${esc(sh)}" ${flexSections().includes(sh) ? 'checked' : ''}> ${esc(sh)}</label>`).join(' ')}</div>
+    <p class="muted">فرق داخل الأقسام المرنة شغلها شفتات (ما تاخذ الدوام المرن):</p>
+    <div class="bar">${allTeamKeys().filter((tk) => flexSections().includes(tk.split('|')[0]) && tk.split('|')[1]).map((tk) => `<label><input type="checkbox" class="flexExc" value="${esc(tk)}" ${flexExceptTeams().includes(tk) ? 'checked' : ''}> ${esc(tk.replace('|', ' / '))}</label>`).join(' ') || '<span class="muted">—</span>'}</div>
+    <button id="flexSave">حفظ أقسام الدوام المرن</button>
+   </div>
    <div class="card"><h3>حد الغياب (تحذير التغطية)</h3>
     <p class="muted">أعلى نسبة غياب مسموحة باليوم من الإجازات المخططة (Vacation و Pending Proof). إذا تعدّتها يطلع تحذير للقائد وقت الحفظ وأول الصفحة، ويقدر يحفظ عادي. فاضي = بدون حد.</p>
     <table class="list covset"><tbody>${secs.map((sh) => { const g = covMembers(sh)[0]?.group || sh; return `<tr><td><b>${esc(sh)}</b> <span class="muted">(${covMembers(sh).length})</span></td><td><input type="number" min="1" max="100" step="1" data-covsec="${esc(sh)}" value="${esc(String(S.cov?.sections?.[sh] ?? ''))}"> %</td></tr>`
@@ -1164,6 +1259,16 @@ async function renderAdmin(v) {
     const em = $('lvEmp').value, none = $('lvNone').checked, n = Number($('lvDays').value);
     if (!none && (!$('lvDays').value || !Number.isInteger(n) || n < 0 || n > 365)) return toast('اكتب عدد الأيام أو اختر بدون رصيد');
     try { await saveLeave({ base: S.leave.base ?? LEAVE_BASE, custom: { ...(S.leave.custom || {}), [em]: none ? null : n } }, 'استثناء رصيد إجازات'); toast('انحفظ'); reb(); } catch (e) { toast(friendlyError(e)); }
+  };
+  $('flexSave').onclick = async () => {
+    const next = [...v.querySelectorAll('.flexSec:checked')].map((i) => i.value);
+    const exc = [...v.querySelectorAll('.flexExc:checked')].map((i) => i.value);
+    try {
+      const batch = writeBatch(db);
+      const lastLogId = addLog(batch, { kind: 'config', path: 'config/calendar', before: { flexSections: flexSections(), flexExceptTeams: flexExceptTeams() }, after: { flexSections: next, flexExceptTeams: exc }, note: 'أقسام الدوام المرن' });
+      batch.set(doc(db, 'config', 'calendar'), { flexSections: next, flexExceptTeams: exc, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId }, { merge: true });
+      await batch.commit(); toast('انحفظ'); reb();
+    } catch (e) { toast(friendlyError(e)); }
   };
   $('covSave').onclick = async () => {
     const sections = {}, teams = {}; let bad = '';
@@ -1480,7 +1585,7 @@ async function exportExcel(from, to) {
     for (const e of emps) {
       let leaves = 0; const vals = [], fills = [];
       for (const c of cols) {
-        if (c.shift) { vals.push(e.shifts?.[c.shift.key] || ''); fills.push('#e7f6ec'); continue; }
+        if (c.shift) { vals.push(shiftOf(e, c.shift.key)); fills.push('#e7f6ec'); continue; }
         const eff = effX(e, c.date);
         if (eff && ['Vacation', 'Sick Leave'].includes(eff.status)) leaves++;
         vals.push(eff ? eff.status : ''); fills.push(eff ? statusInfo(eff.status).color : holidayName(c.date) ? '#e0e7ff' : isWeekend(c.date) ? '#f1f1f1' : null);

@@ -149,3 +149,10 @@ table.reqs td { vertical-align: top; }
 .covwarn[hidden] { display: none; }
 .covwarn ul { margin: 4px 0; padding-inline-start: 18px; }
 table.covset input { width: 70px; }
+/* تبديل الشفتات */
+.grid.rot td { min-width: 92px; font-size: 12px; white-space: nowrap; }
+.grid.rot td.rep { background: #fecaca; color: #991b1b; font-weight: 700; }
+.grid.rot th.now, .grid.rot td.now { outline: 2px solid #1e3a5f; outline-offset: -2px; }
+.okalert { background: #ecfdf5; border-color: #86efac; border-inline-start-color: #16a34a; color: #14532d; }
+.grid td.shift.flex { color: #475569; font-size: 12px; }
+td.shift.rq { cursor: pointer; outline: 1px dashed #94a3b8; outline-offset: -3px; }

@@ -196,15 +196,32 @@ service cloud.firestore {
         && s.get(key, null) is string && s.get(key, '').size() <= 40;
     }
     function shiftOpen(from) { return from != '' && from <= openUntil() && todayKey() < from; }
+    // حساب الإدارة يطبّق طلب تغيير شفت وافق عليه هو للتو (الشفت مقفل)
+    function shiftReqApplies(sheet) {
+      let d = request.resource.data;
+      return role() == 'manager'
+        && d.get('req', '') is string && d.get('req', '').matches('^[A-Za-z0-9]{10,40}$')
+        && d.cells is list && d.cells.size() == 1
+        && d.s.diff(resource.data.s).affectedKeys().hasOnly(d.cells)
+        && shiftReqDocApplies(getAfter(/databases/$(database)/documents/reqs/$(d.req)).data, sheet, d.cells[0], d.s);
+    }
+    function shiftReqDocApplies(r, sheet, key, s) {
+      return r.get('kind', '') == 'shift' && r.state == 'approved' && r.decidedBy == me()
+        && request.time < r.decidedAt + duration.value(30, 'm')
+        && key == r.empId + '|' + r.period
+        && empGroup(r.empId) == sheet
+        && s.get(key, null) == r.shift;
+    }
     match /shifts/{sheet} {
       allow read: if canSee(sheet);
       allow create: if isAdmin() && stamped() && logged()
         && request.resource.data.keys().hasOnly(['s', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
         && request.resource.data.s is map;
       allow update: if stamped() && logged()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['s', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['s', 'cells', 'req', 'updatedBy', 'updatedAt', 'lastLogId'])
         && request.resource.data.s is map
         && (isAdmin()
+            || shiftReqApplies(sheet)
             || ((canEditGroup(sheet) || isLeaderOf(request.resource.data.cells[0].split('[|]')[0]))
                 && request.resource.data.cells is list && request.resource.data.cells.size() == 1
                 && request.resource.data.s.diff(resource.data.s).affectedKeys().hasOnly(request.resource.data.cells)
@@ -212,26 +229,39 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // طلب تعديل حالة (أيام مقفلة)
+    function statusReqOk(d) {
+      return d.keys().hasOnly(['group', 'empId', 'dates', 'cells', 'status', 'lateReason', 'state', 'by', 'at', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && d.dates is list
+        && d.dates.size() >= 1 && d.dates.size() <= 31
+        && d.cells is map
+        && d.cells.size() == d.dates.size()
+        && d.cells.keys().hasOnly(d.dates)
+        && d.status is string
+        && !(d.status in ['Unexcused']);
+    }
+    // طلب تغيير شفت بعد قفل الفترة: { kind: 'shift', period, shift, before }
+    function shiftReqOk(d) {
+      return d.keys().hasOnly(['kind', 'group', 'empId', 'period', 'shift', 'before', 'lateReason', 'state', 'by', 'at', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && d.kind == 'shift'
+        && d.period is string && cal().get('periodFrom', {}).get(d.period, '') != ''
+        && d.shift is string && d.shift.size() <= 40
+        && d.before is string && d.before.size() <= 40
+        && d.shift != d.before;
+    }
     match /reqs/{reqId} {
       allow read: if seesAll() || (isUser() && role() in ['editor', 'head'] && resource.data.group in userDoc().data.groups);
       // المشرف ورئيس القسم يطلبون على أقسامهم
       allow create: if isUser() && role() in ['editor', 'head']
-        && request.resource.data.keys().hasOnly(['group', 'empId', 'dates', 'cells', 'status', 'lateReason', 'state', 'by', 'at', 'updatedBy', 'updatedAt', 'lastLogId'])
         && request.resource.data.group is string
         && request.resource.data.group in userDoc().data.groups
         && request.resource.data.empId is string
         && empGroup(request.resource.data.empId) == request.resource.data.group
         && request.resource.data.state == 'pending'
         && request.resource.data.by == me() && request.resource.data.at == request.time
-        && request.resource.data.dates is list
-        && request.resource.data.dates.size() >= 1 && request.resource.data.dates.size() <= 31
-        && request.resource.data.cells is map
-        && request.resource.data.cells.size() == request.resource.data.dates.size()
-        && request.resource.data.cells.keys().hasOnly(request.resource.data.dates)
-        && request.resource.data.status is string
-        && !(request.resource.data.status in ['Unexcused'])
         && request.resource.data.lateReason is string
         && request.resource.data.lateReason.size() >= 3 && request.resource.data.lateReason.size() <= 200
+        && (statusReqOk(request.resource.data) || shiftReqOk(request.resource.data))
         && stamped() && logged();
       // الأدمن والإدارة يوافقون أو يرفضون (الرفض بسبب إجباري)
       allow update: if seesAll() && resource.data.state == 'pending'
