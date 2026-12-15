@@ -68,6 +68,7 @@ tr.co-row td.name, tr.co-row > td:first-child { background: #ece6f7; font-weight
 table.list { border-collapse: collapse; width: 100%; background: #fff; border-top: 3px solid var(--navy); }
 table.list th, table.list td { border-bottom: 1px solid var(--line); padding: 6px; text-align: right; vertical-align: top; }
 table.list th { background: #e9eff5; color: var(--navy); position: sticky; top: 52px; }
+.tblwrap table.list th { top: 0; }
 .pill { padding: 2px 8px; border-radius: 10px; font-size: 12px; display: inline-block; }
 .stats { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .stats div { background: #fff; border: 1px solid var(--line); border-top: 3px solid var(--gold); border-radius: 6px; padding: 8px 16px; color: var(--muted); }
