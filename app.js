@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215e';
+} from './lib.js?v=1215f';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -617,6 +617,11 @@ async function openStatusDialog(empId, k) {
     form.querySelector('[data-f=task]').hidden = need !== 'task';
   };
   form.status.onchange = sync; sync();
+  // رقم سهل: أرقام بس (يحوّل الأرقام العربية) وما يتعدى 10
+  form.sahl.oninput = () => {
+    const v = form.sahl.value.replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x660)).replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x6F0)).replace(/[^0-9]/g, '').slice(0, 10);
+    if (v !== form.sahl.value) form.sahl.value = v;
+  };
   $('dlgSave').onclick = async (ev) => {
     ev.preventDefault();
     const st = form.status.value;
