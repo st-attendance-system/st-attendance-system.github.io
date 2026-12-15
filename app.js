@@ -15,7 +15,7 @@ import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
   eventsToHolidays, assignWindows, eventAt, holidaysToEvents, validateEvents, shiftEvent,
-} from './lib.js?v=1215o';
+} from './lib.js?v=1215p';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -1749,7 +1749,8 @@ async function exportExcel(from, to) {
   if (seesAll()) for (let i = 0; i < ms.length; i += 10) docs.push(...(await getDocs(query(collection(db, 'att'), where('month', 'in', ms.slice(i, i + 10))))).docs.map((d) => d.data()));
   else for (const sh of myGroups()) for (const m of ms) { const d = await getDoc(doc(db, 'att', `${sh}_${m}`)); if (d.exists()) docs.push(d.data()); }
   const recs = expandAtt(docs);
-  const effX = (e, k) => { if (holidaySet().has(k) && holidayAt(k)) return effOf(e, k); const r = recs.get(`${e.email}_${k}`); return r ? effective(r) : isWorkday(k, holidaySet()) ? { status: 'Active' } : null; };
+  // في الإكسل المكلّف يطلع Active (طلب عاصم)
+  const effX = (e, k) => { if (holidaySet().has(k) && holidayAt(k)) { const x = effOf(e, k); return x.status === 'Assigned' ? { ...x, status: 'Active' } : x; } const r = recs.get(`${e.email}_${k}`); return r ? effective(r) : isWorkday(k, holidaySet()) ? { status: 'Active' } : null; };
   const dates = datesBetween(from, to);
   const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
   const fill = (hex) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex.replace('#', '').toUpperCase() } });
