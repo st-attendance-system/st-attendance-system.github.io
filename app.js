@@ -25,6 +25,8 @@ const S = {
   me: null, user: null, employees: new Map(), recs: new Map(), locks: new Map(), shiftDocs: new Map(),
   calendar: { holidays: HOLIDAYS, periods: PERIODS, shifts: SHIFTS, offStatuses: OFF_STATUSES }, sections: {},
   view: 'month', month: defaultMonth(), section: '', day: todayRiyadh(), unsub: [], viewUnsub: null,
+  // التوزيع اليوم: الأصل حاضر (Active) بس، والفريق يغير الفلاتر
+  dist: { day: todayRiyadh(), statuses: ['Active'], section: '', team: '', role: '', q: '' },
 };
 function defaultMonth() {
   const t = todayRiyadh().slice(0, 7);
@@ -102,7 +104,7 @@ onAuthStateChanged(auth, async (u) => {
   if (S.user.mustChange) { forceChange(); return; }
   $('whoName').textContent = `${S.me} · ${ROLE_AR[S.user.role] || S.user.role}`;
   document.querySelectorAll('#tabs [data-need]').forEach((b) => {
-    b.hidden = b.dataset.need === 'admin' ? !isAdmin() : role() === 'viewer';
+    b.hidden = b.dataset.need === 'admin' ? !isAdmin() : b.dataset.need === 'all' ? !seesAll() : role() === 'viewer';
   });
   $('tabs').hidden = false; $('view').hidden = false;
   if (!S.section && ['editor', 'head'].includes(role()) && S.user.groups?.length) S.section = S.user.groups[0];
@@ -157,6 +159,7 @@ function setView(v) {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v === 'month') subscribeMonth();
   else if (v === 'day') subscribeRange(S.day, S.day);
+  else if (v === 'dist') subscribeRange(S.dist.day, S.dist.day);
   else if (v === 'coverage') subscribeRange(...monthEdges(S.month));
   else if (v === 'pending') subscribePending();
   render();
@@ -217,7 +220,7 @@ function subscribePending() {
 
 function render() {
   const v = $('view'); if (v.hidden) return;
-  const fn = { month: renderMonth, day: renderDay, coverage: renderCoverage, pending: renderPending, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
+  const fn = { month: renderMonth, day: renderDay, dist: renderDist, coverage: renderCoverage, pending: renderPending, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
   fn(v);
 }
 
@@ -492,6 +495,62 @@ function renderDay(v) {
 }
 
 // ---------------- تغطية الإجازات ----------------
+// ---------------- التوزيع اليوم (بدل شيت All Data / Daily_View) ----------------
+// كل موظفي كل الأقسام في يوم واحد مع الفريق والدور والشفت والحالة، يقرأ مباشرة من إدخال القادة
+function distRows() {
+  const F = S.dist, k = F.day, p = periodFor(k, S.calendar.periods), q = F.q.trim().toLowerCase(), out = [];
+  for (const sh of sectionKeys()) for (const e of empsOf(sh)) {
+    const eff = effOf(e, k), st = eff ? eff.status : 'Off';
+    if (F.statuses.length && !F.statuses.includes(st)) continue;
+    if (F.section && e.sheet !== F.section) continue;
+    if (F.team && e.team !== F.team) continue;
+    if (F.role && e.role !== F.role) continue;
+    if (q && ![e.nameAr, e.nameEn, e.email].some((x) => String(x || '').toLowerCase().includes(q))) continue;
+    out.push({ e, st, auto: !!eff?.auto, shift: p ? e.shifts?.[p.key] || '' : '' });
+  }
+  return out;
+}
+function renderDist(v) {
+  if (!seesAll()) { v.innerHTML = ''; return; }
+  const F = S.dist, k = F.day, all = [...S.employees.values()].filter((e) => e.active !== false);
+  const uniq = (f) => [...new Set(all.map(f).filter(Boolean))].sort();
+  const opt = (vals, cur, label) => `<option value="">${label}</option>` + vals.map((x) => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  const rows = distRows();
+  const byShift = {}; rows.forEach((r) => (byShift[r.shift || 'بدون شفت'] = (byShift[r.shift || 'بدون شفت'] || 0) + 1));
+  v.innerHTML = `<div class="bar"><input type="date" id="tDay" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b>${isWorkday(k, holidaySet()) ? '' : ` <span class="muted">${esc(holidayName(k) || 'عطلة نهاية الأسبوع')}</span>`}
+      <select id="tSec">${opt(allSectionKeys(), F.section, 'كل الأقسام')}</select>
+      <select id="tTeam">${opt(uniq((e) => e.team), F.team, 'كل الفرق')}</select>
+      <select id="tRole">${opt(uniq((e) => e.role), F.role, 'كل الأدوار')}</select>
+      <input id="tQ" placeholder="بحث بالاسم أو الإيميل" value="${esc(F.q)}"><span class="sp"></span><button id="tXls" class="primary">تحميل Excel</button></div>
+    <div class="bar">الحالة: ${STATUSES.map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-dst="${esc(s.key)}" ${F.statuses.includes(s.key) ? 'checked' : ''}>${esc(s.key)}</label>`).join(' ')}
+      <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button></div>
+    <div class="stats"><div>العدد<b>${rows.length}</b></div>${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
+    <table class="list"><thead><tr><th>الاسم</th><th>الإيميل</th><th>Name</th><th>القسم</th><th>الفريق</th><th>الدور</th><th>الشفت</th><th>الحالة</th></tr></thead><tbody>
+    ${rows.map(({ e, st, auto, shift }) => { const si = statusInfo(st); return `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}</td><td>${esc(shift)}</td>
+      <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(st)}${auto ? ' (تلقائي)' : ''}</span>` : esc(st)}</td></tr>`; }).join('')}</tbody></table>`;
+  $('tDay').onchange = (ev) => { F.day = ev.target.value; subscribeRange(F.day, F.day); };
+  $('tSec').onchange = (ev) => { F.section = ev.target.value; render(); };
+  $('tTeam').onchange = (ev) => { F.team = ev.target.value; render(); };
+  $('tRole').onchange = (ev) => { F.role = ev.target.value; render(); };
+  $('tQ').onchange = (ev) => { F.q = ev.target.value; render(); };
+  v.querySelectorAll('[data-dst]').forEach((c) => (c.onchange = () => { F.statuses = [...v.querySelectorAll('[data-dst]:checked')].map((x) => x.dataset.dst); render(); }));
+  $('tActive').onclick = () => { F.statuses = ['Active']; render(); };
+  $('tAllSt').onclick = () => { F.statuses = STATUSES.map((s) => s.key); render(); };
+  $('tXls').onclick = () => exportDist();
+}
+async function exportDist() {
+  if (!seesAll()) return;
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  const rows = distRows(), wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const ws = wb.addWorksheet('Daily_View', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
+  ws.addRow(['التاريخ', S.dist.day]).font = { bold: true };
+  ws.addRow(['Name', 'Email', 'Name Eng', 'Section', 'Team', 'Role', 'Shift on Date', 'Status on Date']).font = { bold: true };
+  rows.forEach(({ e, st, shift }) => ws.addRow([e.nameAr, e.email, e.nameEn, e.sheet, e.team, e.role, shift, st]));
+  ws.columns.forEach((c, i) => (c.width = [26, 28, 24, 12, 14, 12, 16, 16][i] || 14));
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Daily_View_${S.dist.day}.xlsx`; a.click();
+}
+
 function renderCoverage(v) {
   const dates = monthDates(S.month), absent = ['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'];
   const head = dates.map((k) => `<th class="${holidayName(k) ? 'hol' : isWeekend(k) ? 'wk' : ''}">${+k.slice(8)}</th>`).join('');
