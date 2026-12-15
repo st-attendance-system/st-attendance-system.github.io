@@ -15,7 +15,7 @@ import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
   eventsToHolidays, assignWindows, eventAt, holidaysToEvents, validateEvents, shiftEvent,
-} from './lib.js?v=1215p';
+} from './lib.js?v=1215q';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -426,9 +426,11 @@ function effHits(eff) {
   const f = stFilter(); if (!f.size || !eff) return false;
   return f.has(eff.status) || (eff.auto && f.has('AUTO'));
 }
+// المكلّف بالعطلة يطلع Active (طلب عاصم) بس بلونه البنفسجي عشان يتميز
+const stLabel = (st) => (st === 'Assigned' ? 'Active' : st);
 function legend() {
   const f = stFilter();
-  const chips = [...STATUSES.filter((s) => !offStatuses().includes(s.key)), ...AUTO_STATUSES].map((s) => `<button type="button" class="lg${f.has(s.key) ? ' on' : ''}" data-st="${esc(s.key)}" style="background:${s.color};color:${s.fg}" title="اضغط لعرض اللي عندهم ${esc(s.key)} بس">${s.key} – ${s.ar}</button>`).join('');
+  const chips = [...STATUSES.filter((s) => !offStatuses().includes(s.key)), ...AUTO_STATUSES].map((s) => `<button type="button" class="lg${f.has(s.key) ? ' on' : ''}" data-st="${esc(s.key)}" style="background:${s.color};color:${s.fg}" title="اضغط لعرض اللي عندهم ${esc(s.ar)} بس">${s.key === 'Assigned' ? 'Active – تكليف بالعطلة' : `${s.key} – ${s.ar}`}</button>`).join('');
   return `<div class="legend">${chips}
     <button type="button" class="lg${f.has('AUTO') ? ' on' : ''}" data-st="AUTO" style="box-shadow:inset 0 0 0 2px #dc2626" title="اضغط لعرض اللي تحوّلت حالتهم تلقائياً بس">تحوّلت Unexcused تلقائياً</button>
     ${f.size ? '<button type="button" class="lgclear">إلغاء الفلتر ✕</button>' : ''}</div>`;
@@ -498,7 +500,7 @@ function cellHtml(e, k) {
   let cls = 'cell' + (can ? ' can' : '') + (rq ? ' rq' : '') + (ast === 'open' ? ' asg' : ast === 'req' ? ' asgrq' : '') + (lockOf(k) && !h ? ' locked' : '');
   let style = '', txt = '', title = `${e.nameAr} – ${DAY_AR[dayOfWeek(k)]} ${k}`;
   if (eff) {
-    const si = statusInfo(eff.status); style = `background:${si.color};color:${si.fg}`; txt = eff.status;
+    const si = statusInfo(eff.status); style = `background:${si.color};color:${si.fg}`; txt = stLabel(eff.status);
     if (eff.auto) { cls += ' auto'; title += ' – تحوّلت Unexcused لانتهاء مهلة الإثبات'; }
     if (rec?.sahl) title += ` – سهل: ${rec.sahl}${rec.sahlDate ? ' (قُدّمت ' + rec.sahlDate + ')' : ''}${rec.leaveNote ? ' – ' + rec.leaveNote : ''}`;
     if (rec?.reason) title += ` – ${rec.reason}`;
@@ -506,7 +508,7 @@ function cellHtml(e, k) {
     if (rec?.fromTime) title += ` (${rec.fromTime}–${rec.toTime})`;
     if (eff.dflt) cls += ' dflt';
     if (h) {
-      title += ` – ${h.ev.name}${h.ev.expected ? ' (متوقع)' : ''}، اليوم ${h.n}`;
+      title += ` – ${h.ev.name}${h.ev.expected ? ' (متوقع)' : ''}، اليوم ${h.n}${eff.status === 'Assigned' ? ' – مكلّف (يداوم)' : ''}`;
       const w = assignWin(h.ev.id);
       title += ast === 'open' ? ' – اضغط للتكليف' : ast === 'req' ? ' – التكليف مقفل: اضغط لطلب تعديل' : ast === 'soon' && w ? ` – التكليف يفتح ${w.open}` : '';
     }
@@ -975,13 +977,13 @@ function renderDay(v) {
       const si = eff && statusInfo(eff.status);
       const canRow = isWorkday(k, hs) && canCell(e, k, rec), rqRow = !canRow && canReqCell(e, k, rec);
       rows += `<tr class="${rowCls(e)}${canRow ? ' can' : ''}${rqRow ? ' rq' : ''}" ${canRow || rqRow ? `data-emp="${esc(e.email)}"` : ''} ${rqRow ? 'data-rq="1" title="مقفل: اضغط لطلب تعديل"' : ''}><td>${esc(e.nameAr)} <span class="role">${esc(e.role)}</span></td><td>${esc(shiftOf(e, p?.key, k))}</td>
-        <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${eff.status}${eff.auto ? ' (تلقائي)' : ''}</span>` : `<span class="muted">${holidayName(k) || 'عطلة نهاية الأسبوع'}</span>`}</td>
+        <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${stLabel(eff.status)}${eff.status === 'Assigned' ? ' (تكليف)' : ''}${eff.auto ? ' (تلقائي)' : ''}</span>` : `<span class="muted">${holidayName(k) || 'عطلة نهاية الأسبوع'}</span>`}</td>
         <td class="muted">${esc([eff?.hol && holidayName(k), !eff?.hol && rec?.sahl && 'سهل ' + rec.sahl, rec?.fromTime && `${rec.fromTime}–${rec.toTime}`, rec?.reason, rec?.taskRequest].filter(Boolean).join(' · '))}</td></tr>`;
     }
   }
   const leaves = (counts['Vacation'] || 0) + (counts['Sick Leave'] || 0);
   v.innerHTML = `<div class="bar"><input type="date" id="dSel" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b><span class="sp"></span></div>
-    <div class="stats"><div>الإجازات<b>${leaves}</b></div><div>Pending Proof<b>${counts['Pending Proof'] || 0}</b></div><div>Unexcused<b>${counts['Unexcused'] || 0}</b></div><div>حاضر<b>${(counts['Active'] || 0) + (counts['Online'] || 0)}</b></div>${counts['Assigned'] || counts['Holiday'] ? `<div>تكليف<b>${counts['Assigned'] || 0}</b></div>` : ''}</div>
+    <div class="stats"><div>الإجازات<b>${leaves}</b></div><div>Pending Proof<b>${counts['Pending Proof'] || 0}</b></div><div>Unexcused<b>${counts['Unexcused'] || 0}</b></div><div>حاضر<b>${(counts['Active'] || 0) + (counts['Online'] || 0) + (counts['Assigned'] || 0)}</b></div>${counts['Assigned'] || counts['Holiday'] ? `<div>منهم تكليف<b>${counts['Assigned'] || 0}</b></div>` : ''}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الشفت</th><th>الحالة</th><th>تفاصيل</th></tr></thead><tbody>${rows}</tbody></table>`;
   $('dSel').onchange = (ev) => { S.day = ev.target.value; subscribeRange(S.day, S.day); };
   v.querySelectorAll('tr[data-emp]').forEach((tr) => (tr.onclick = () => openStatusDialog(tr.dataset.emp, k, !!tr.dataset.rq)));
@@ -1033,7 +1035,7 @@ function renderDist(v) {
     <div class="stats"><div>العدد<b>${rows.length}</b></div>${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الإيميل</th><th>Name</th><th>القسم</th><th>الفريق</th><th>الدور</th><th>الشفت</th><th>الحالة</th></tr></thead><tbody>
     ${rows.map(({ e, st, auto, shift }) => { const si = statusInfo(st); return `<tr class="${rowCls(e)}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}</td><td>${esc(shift)}</td>
-      <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(st)}${auto ? ' (تلقائي)' : ''}</span>` : esc(st)}</td></tr>`; }).join('')}</tbody></table>`;
+      <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(stLabel(st))}${st === 'Assigned' ? ' (تكليف)' : ''}${auto ? ' (تلقائي)' : ''}</span>` : esc(st)}</td></tr>`; }).join('')}</tbody></table>`;
   $('tDay').onchange = (ev) => { F.day = ev.target.value; loadDist(); };
   $('tRef').onclick = () => loadDist();
   $('tSec').onchange = (ev) => { F.section = ev.target.value; render(); };
