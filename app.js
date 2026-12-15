@@ -8,6 +8,7 @@ import {
   writeBatch, serverTimestamp, Timestamp, FieldPath,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig, ALLOWED_EMAIL_DOMAIN } from './config.js';
+const CHECKER_EMAIL = 'checker@st-attendance-sys.firebaseapp.com'; // حساب الفحص الأسبوعي (آلي، يقرأ بس)
 import { STATUSES, AUTO_STATUSES, OFF_STATUSES, SHIFTS, PERIODS, HOLIDAYS, EVENTS, SECTION_ORDER, FIRST_MONTH, LAST_MONTH, LEAVE_YEAR, LEAVE_BASE } from './defaults.js';
 // الحالات اللي أوقفها الأدمن (ما يختارها القادة)
 const offStatuses = () => S.calendar.offStatuses || [];
@@ -1313,6 +1314,7 @@ async function renderAdmin(v) {
       <div class="bar">${allTeamKeys().map((t) => `<label><input type="checkbox" class="uTeam" value="${esc(t)}"> ${esc(t.replace('|', ' / '))}</label>`).join(' ')}</div></div>
     <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
     <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
+    ${(() => { const ck = users.find((u) => u.id === CHECKER_EMAIL); return `<div class="bar"><label>حساب الفحص الأسبوعي (آلي، يقرأ بس): <input id="ckUid" placeholder="UID" autocomplete="off" value="${esc(ck?.uid || '')}"></label><button id="ckLink">${ck?.uid ? 'تحديث' : 'ربط'}</button><span class="muted">${ck?.uid ? (ck.active === false ? 'موقف' : 'مربوط: Viewer على كل الأقسام') : 'غير مربوط'}</span></div>`; })()}
     <p class="muted">Leader يشوف ويعدل فريقه بس (والفرق الاستثنائية اللي تأشر عليها)، بدون سجل التغييرات وطلب التعديل بعد الإقفال. Supervisor و Section Head يشوفون ويعدلون الأقسام اللي تأشر عليها بس. Management و Admin يشوفون ويعدلون الكل. Viewer يشوف قسمه في قائمة الموظفين بس. من الملف: القادة والمشرفين في القائمة ياخذون Supervisor على أقسامهم، والباقي Viewer. كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
     <p class="muted">قائمة الحسابات والموظفين في تبويب «الحسابات والموظفين» فوق.</p>
    </div>
@@ -1429,6 +1431,8 @@ async function renderAdmin(v) {
   const saveUser = async (id, data, note) => {
     const prev = users.find((u) => u.id === id);
     data = { ...data, name: data.name !== undefined ? data.name : (prev?.name || ''), teams: data.teams !== undefined ? data.teams : (prev?.teams || []) };
+    if (data.checker === undefined && prev?.checker && data.role === 'viewer') data.checker = true;
+    if (data.checker && data.role !== 'viewer') delete data.checker;
     const batch = writeBatch(db);
     const lastLogId = addLog(batch, { kind: 'user', path: `users/${id}`, before: users.find((u) => u.id === id) ? { role: users.find((u) => u.id === id).role, groups: (users.find((u) => u.id === id).groups || []).join(','), active: users.find((u) => u.id === id).active, name: users.find((u) => u.id === id).name || '' } : null, after: { role: data.role, groups: data.groups.join(','), active: data.active, name: data.name, ...(data.teams.length ? { teams: data.teams.join(',') } : {}) }, note });
     batch.set(doc(db, 'users', id), { ...data, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
@@ -1464,6 +1468,17 @@ async function renderAdmin(v) {
     if (ld && !v.querySelector('.uTeam:checked')) { const t = leaderTeams($('uEmail').value.trim().toLowerCase()); v.querySelectorAll('.uTeam').forEach((c) => (c.checked = t.includes(c.value))); }
   };
   $('uRole').onchange = syncRole;
+  // حساب الفحص الأسبوعي: الحساب ينشأ برّا الصفحة (كلمة مروره ما تمر على أحد)، والأدمن يلصق رقمه (UID) هنا
+  // ياخذ Viewer على كل الأقسام + علامة checker (تسمح له يقرأ طلبات التعديل بس، بدون أي كتابة)
+  if ($('ckLink')) $('ckLink').onclick = async () => {
+    const uid = $('ckUid').value.trim();
+    if (!/^[A-Za-z0-9]{20,40}$/.test(uid)) return toast('الصق رقم الحساب (UID) كامل');
+    const old = users.find((u) => u.id === CHECKER_EMAIL);
+    try {
+      await saveUser(CHECKER_EMAIL, { role: 'viewer', groups: [...secs], teams: [], active: old ? old.active !== false : true, uid, mustChange: false, checker: true, name: 'الفحص الأسبوعي (آلي)' }, old?.uid ? 'تحديث حساب الفحص' : 'ربط حساب الفحص');
+      toast('انربط حساب الفحص', 5000); reb();
+    } catch (e) { toast(friendlyError(e), 8000); }
+  };
   $('uSave').onclick = async () => {
     const id = $('uEmail').value.trim().toLowerCase(); if (!id.includes('@')) return toast('اكتب الإيميل');
     let groups = [...v.querySelectorAll('.uGrp:checked')].map((c) => c.value), teams = [];

@@ -27,6 +27,8 @@ service cloud.firestore {
         && (empGroup(emp) + '|' + roster().emps.get(emp, {'team': ''}).get('team', '')) in userDoc().data.get('teams', []);
     }
     function seesAll() { return isUser() && role() in ['admin', 'manager']; }
+    // حساب الفحص الأسبوعي: Viewer + علامة checker. يقرأ طلبات التعديل بس، وما يكتب شي
+    function isChecker() { return isUser() && role() == 'viewer' && userDoc().data.get('checker', false) == true; }
     function canEditGroup(g) {
       return isUser() && (role() in ['admin', 'manager'] || (role() in ['editor', 'head'] && g in userDoc().data.groups));
     }
@@ -56,6 +58,8 @@ service cloud.firestore {
         && request.resource.data.active is bool
         && request.resource.data.uid is string
         && request.resource.data.get('mustChange', false) is bool
+        && request.resource.data.get('checker', false) is bool
+        && (request.resource.data.get('checker', false) == false || request.resource.data.role == 'viewer')
         && stamped() && logged();
       // صاحب الحساب يقفل علامة "أول دخول" بعد ما يغير كلمة المرور، وما يقدر يغير شي ثاني
       allow update: if signedIn() && email == me()
@@ -304,7 +308,7 @@ service cloud.firestore {
         && d.before is map;
     }
     match /reqs/{reqId} {
-      allow read: if seesAll() || (isUser() && role() in ['editor', 'head'] && resource.data.group in userDoc().data.groups);
+      allow read: if seesAll() || isChecker() || (isUser() && role() in ['editor', 'head'] && resource.data.group in userDoc().data.groups);
       // المشرف ورئيس القسم يطلبون على أقسامهم
       allow create: if isUser() && role() in ['editor', 'head']
         && request.resource.data.group is string
