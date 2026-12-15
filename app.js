@@ -34,13 +34,20 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const holidaySet = () => new Set(S.calendar.holidays.map((h) => h.date));
 const holidayName = (k) => (S.calendar.holidays.find((h) => h.date === k) || {}).name;
-const isAdmin = () => S.user?.role === 'admin';
-const canEdit = (group) => isAdmin() || (S.user?.role === 'editor' && (S.user.groups || []).includes(group));
-const sectionKeys = () => {
+// الأدوار: viewer اطلاع، editor مشرف (أقسامه)، head رئيس قسم (أقسامه)، manager حساب الإدارة (كل الأقسام)، admin أدمن
+const ROLE_AR = { admin: 'أدمن', manager: 'حساب الإدارة', head: 'رئيس قسم', editor: 'مشرف (تعديل الحالات)', viewer: 'اطلاع' };
+const role = () => S.user?.role;
+const isAdmin = () => role() === 'admin';
+const seesAll = () => ['admin', 'manager'].includes(role());
+const canEdit = (group) => seesAll() || (['editor', 'head'].includes(role()) && (S.user.groups || []).includes(group));
+// كل شخص يشوف قسمه: أقسامه في الصلاحية + قسمه هو في قائمة الموظفين (نفس الحساب في firestore.rules)
+const myGroups = () => [...new Set([...(S.user?.groups || []), ...(S.employees.get(S.me)?.sheet ? [S.employees.get(S.me).sheet] : [])])];
+const allSectionKeys = () => {
   const keys = new Set([...SECTION_ORDER, ...Object.keys(S.sections)]);
   for (const e of S.employees.values()) keys.add(e.sheet);
   return [...keys].filter((k) => [...S.employees.values()].some((e) => e.sheet === k) || S.sections[k]);
 };
+const sectionKeys = () => seesAll() ? allSectionKeys() : allSectionKeys().filter((k) => myGroups().includes(k));
 function openDialog(html) { $('dlgForm').innerHTML = html; $('dlg').showModal(); }
 function toast(msg, ms = 3500) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms); }
 function friendlyError(e) {
@@ -93,27 +100,46 @@ onAuthStateChanged(auth, async (u) => {
   if (!ud?.exists() || !ud.data().active || ud.data().uid !== u.uid) { $('noaccessEmail').textContent = S.me; $('noaccess').hidden = false; return; }
   S.user = ud.data();
   if (S.user.mustChange) { forceChange(); return; }
-  $('whoName').textContent = `${S.me} · ${{ admin: 'أدمن', editor: 'تعديل الحالات', viewer: 'اطلاع' }[S.user.role]}`;
+  $('whoName').textContent = `${S.me} · ${ROLE_AR[S.user.role] || S.user.role}`;
   document.querySelectorAll('#tabs [data-need]').forEach((b) => {
-    b.hidden = b.dataset.need === 'admin' ? !isAdmin() : !(isAdmin() || S.user.role === 'editor');
+    b.hidden = b.dataset.need === 'admin' ? !isAdmin() : role() === 'viewer';
   });
   $('tabs').hidden = false; $('view').hidden = false;
-  if (!S.section && S.user.role === 'editor' && S.user.groups?.length) S.section = S.user.groups[0];
+  if (!S.section && ['editor', 'head'].includes(role()) && S.user.groups?.length) S.section = S.user.groups[0];
   startBaseListeners();
 });
 
 function startBaseListeners() {
   // قائمة الموظفين كلها في مستند واحد، والشفتات مستند لكل قسم (قراءات قليلة = الخطة المجانية تكفي)
+  S.gkey = null;
   S.unsub.push(onSnapshot(doc(db, 'config', 'roster'), (d) => {
-    S.employees = new Map(Object.entries(d.exists() ? d.data().emps || {} : {})); mergeShifts(); render();
+    S.employees = new Map(Object.entries(d.exists() ? d.data().emps || {} : {}));
+    // أقسامي ممكن تتغير لو الأدمن نقلني قسم: نعيد الاشتراك في جداولها
+    const gk = seesAll() ? '*' : myGroups().sort().join('|');
+    if (gk !== S.gkey) { S.gkey = gk; subscribeShifts(); setView(S.view); return; }
+    mergeShifts(); render();
   }));
-  S.unsub.push(onSnapshot(collection(db, 'shifts'), (snap) => {
-    S.shiftDocs = new Map(snap.docs.map((d) => [d.id, d.data().s || {}])); mergeShifts(); render();
-  }));
+  S.unsub.push(() => S.shiftsUnsub?.());
   S.unsub.push(onSnapshot(doc(db, 'config', 'calendar'), (d) => { if (d.exists()) S.calendar = { ...S.calendar, ...d.data() }; render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'sections'), (d) => { S.sections = d.exists() ? d.data().sections || {} : {}; render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'locks'), (d) => { S.locks = new Map(Object.entries(d.exists() ? d.data().days || {} : {})); render(); }));
   setView(S.view);
+}
+
+// الشفتات: الإدارة والأدمن يقرون الكل، والباقي مستند قسمهم بس
+function subscribeShifts() {
+  S.shiftsUnsub?.(); S.shiftDocs = new Map();
+  const onErr = (e) => toast(friendlyError(e));
+  if (seesAll()) {
+    S.shiftsUnsub = onSnapshot(collection(db, 'shifts'), (snap) => {
+      S.shiftDocs = new Map(snap.docs.map((d) => [d.id, d.data().s || {}])); mergeShifts(); render();
+    }, onErr);
+    return;
+  }
+  const us = myGroups().map((sh) => onSnapshot(doc(db, 'shifts', sh), (d) => {
+    S.shiftDocs.set(sh, d.exists() ? d.data().s || {} : {}); mergeShifts(); render();
+  }, onErr));
+  S.shiftsUnsub = () => us.forEach((f) => f());
 }
 
 function mergeShifts() {
@@ -159,6 +185,18 @@ function expandAtt(docs) {
 function subscribeMonths(months) {
   stopView(); S.recs = new Map();
   const unsubs = [];
+  S.attDocs = new Map();
+  if (!seesAll()) {
+    // كل شخص قسمه: نقرأ مستند كل قسم من أقسامي بالشهر
+    for (const sh of myGroups()) for (const m of months) {
+      unsubs.push(onSnapshot(doc(db, 'att', `${sh}_${m}`), (d) => {
+        if (d.exists()) S.attDocs.set(d.id, d.data()); else S.attDocs.delete(d.id);
+        S.recs = expandAtt([...S.attDocs.values()]); render();
+      }, (e) => toast(friendlyError(e))));
+    }
+    S.viewUnsub = () => unsubs.forEach((f) => f());
+    return;
+  }
   for (let i = 0; i < months.length; i += 10) {
     const part = months.slice(i, i + 10), store = new Map();
     unsubs.push(onSnapshot(query(collection(db, 'att'), where('month', 'in', part)), (snap) => {
@@ -168,7 +206,6 @@ function subscribeMonths(months) {
       S.recs = expandAtt([...S.attDocs.values()]); render();
     }, (e) => toast(friendlyError(e))));
   }
-  S.attDocs = new Map();
   S.viewUnsub = () => unsubs.forEach((f) => f());
 }
 function subscribeRange(from, to) { subscribeMonths(monthsBetween(from, to)); }
@@ -180,7 +217,7 @@ function subscribePending() {
 
 function render() {
   const v = $('view'); if (v.hidden) return;
-  const fn = { month: renderMonth, day: renderDay, coverage: renderCoverage, pending: renderPending, log: renderLog, admin: renderAdmin }[S.view];
+  const fn = { month: renderMonth, day: renderDay, coverage: renderCoverage, pending: renderPending, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
   fn(v);
 }
 
@@ -507,8 +544,9 @@ function renderPending(v) {
 async function renderLog(v) {
   if (v.dataset.built === 'log') return; v.dataset.built = 'log';
   v.innerHTML = '<p class="muted">جاري التحميل…</p>';
+  if (!seesAll() && !(S.user.groups || []).length) { v.innerHTML = '<p class="muted">ما عندك أقسام مسندة. كلم الأدمن.</p>'; return; }
   try {
-    const q = isAdmin() ? query(collection(db, 'logs'), orderBy('at', 'desc'), limit(300))
+    const q = seesAll() ? query(collection(db, 'logs'), orderBy('at', 'desc'), limit(300))
       : query(collection(db, 'logs'), where('group', 'in', (S.user.groups || []).slice(0, 10)), orderBy('at', 'desc'), limit(300));
     const snap = await getDocs(q);
     const one = (o) => o == null ? 'Active (الأصل)' : typeof o !== 'object' ? String(o) : o.toDate ? o.toDate().toISOString().slice(0, 16) : Object.entries(o).map(([a, b]) => `${a}: ${one(b)}`).join(' · ');
@@ -529,21 +567,20 @@ async function renderAdmin(v) {
   const secs = sectionKeys();
   v.innerHTML = `<div class="cols">
    <div class="card"><h3>الصلاحيات</h3>
-    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (للحساب الجديد فقط)" autocomplete="off"><select id="uRole"><option value="viewer">اطلاع</option><option value="editor">تعديل الحالات</option><option value="admin">أدمن</option></select></div>
+    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (للحساب الجديد فقط)" autocomplete="off"><select id="uRole"><option value="viewer">اطلاع (قسمه بس)</option><option value="editor">مشرف (تعديل قسمه)</option><option value="head">رئيس قسم (أقسامه)</option><option value="manager">حساب الإدارة (كل الأقسام)</option><option value="admin">أدمن</option></select></div>
     <div class="bar">${secs.map((s) => `<label><input type="checkbox" class="uGrp" value="${esc(s)}"> ${esc(s)}</label>`).join(' ')}</div>
     <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
     <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
-    <p class="muted">القادة والمشرفين في القائمة ياخذون "تعديل الحالات" على أقسامهم، والباقي "اطلاع". كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
+    <p class="muted">المشرف ورئيس القسم يشوفون ويعدلون الأقسام اللي تأشر عليها بس. حساب الإدارة والأدمن يشوفون ويعدلون الكل. الاطلاع يشوف قسمه في قائمة الموظفين بس. من الملف: القادة والمشرفين في القائمة ياخذون "مشرف" على أقسامهم، والباقي "اطلاع". كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
     <table class="list"><thead><tr><th>الإيميل</th><th>النوع</th><th>الأقسام</th><th></th></tr></thead><tbody>
-    ${users.map((u) => `<tr><td>${esc(u.id)}${u.uid ? '' : ' <span class="muted">(بدون حساب دخول)</span>'}</td><td>${esc(u.role)}</td><td>${esc((u.groups || []).join('، '))}</td><td>${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`} <button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`).join('')}</tbody></table>
+    ${users.map((u) => `<tr><td>${esc(u.id)}${u.uid ? '' : ' <span class="muted">(بدون حساب دخول)</span>'}</td><td>${esc(ROLE_AR[u.role] || u.role)}</td><td>${esc((u.groups || []).join('، '))}</td><td>${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`} <button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`).join('')}</tbody></table>
    </div>
    <div class="card"><h3>الإقفال (للتقييم الشهري)</h3>
     <div class="bar">من <input type="date" id="lFrom"> إلى <input type="date" id="lTo"></div>
     <label><input type="checkbox" id="lExc"> استثناء حالات Pending Proof (القائد يقدر يحدّثها لين تنتهي مهلتها)</label>
     <div class="bar"><button id="lLock" class="primary">اقفل الفترة</button><button id="lUnlock">افتح الفترة</button></div>
     <p class="muted">الأيام المقفلة: ${[...S.locks.entries()].filter(([, l]) => l.locked).length}</p>
-    <h3>تصدير Excel</h3>
-    <div class="bar">من <input type="date" id="xFrom"> إلى <input type="date" id="xTo"><button id="xGo" class="primary">صدّر</button></div>
+    <p class="muted">تصدير Excel صار في تبويب "تصدير Excel" فوق.</p>
    </div>
    <div class="card"><h3>الموظفين</h3>
     <div class="bar"><input id="eAr" placeholder="الاسم"><input id="eEn" placeholder="Name"><input id="eEmail" type="email" placeholder="الإيميل"></div>
@@ -593,7 +630,7 @@ async function renderAdmin(v) {
   $('uSave').onclick = async () => {
     const id = $('uEmail').value.trim().toLowerCase(); if (!id.includes('@')) return toast('اكتب الإيميل');
     const groups = [...v.querySelectorAll('.uGrp:checked')].map((c) => c.value);
-    if ($('uRole').value === 'editor' && !groups.length) return toast('اختر القسم اللي يعدل عليه');
+    if (['editor', 'head'].includes($('uRole').value) && !groups.length) return toast('اختر الأقسام اللي يشرف عليها');
     if (!id.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) return toast(`الإيميل لازم يكون @${ALLOWED_EMAIL_DOMAIN}`);
     const old = users.find((u) => u.id === id), empNo = $('uPw').value.trim();
     if (!old?.uid && !empNo) return toast('حساب جديد: اكتب الرقم الوظيفي');
@@ -652,7 +689,6 @@ async function renderAdmin(v) {
     } catch (e) { toast(friendlyError(e)); }
   };
   $('lLock').onclick = () => lockRange(true); $('lUnlock').onclick = () => lockRange(false);
-  $('xGo').onclick = () => exportExcel($('xFrom').value, $('xTo').value);
 
   // الموظفين كلهم في config/roster، نعدل موظف واحد بالمستند
   const writeEmp = async (e, before, note) => {
@@ -767,12 +803,23 @@ function calendarRules(periods, holidays = S.calendar.holidays) {
 }
 
 // ---------------- التصدير (نفس شكل الملف) ----------------
+// كل الأدوار عدا الاطلاع. كل واحد يصدّر الأقسام اللي يشوفها بس
+function renderExport(v) {
+  if (role() === 'viewer') { v.innerHTML = ''; return; }
+  if (v.dataset.built === 'export') return; v.dataset.built = 'export';
+  v.innerHTML = `<div class="card narrow"><h3>تصدير Excel</h3>
+    <p class="muted">نفس شكل ملف الحضور: شيت لكل قسم${seesAll() ? '' : ' من أقسامك'}، وشيت الإجازات وبانتظار الإثبات، وسجل التغييرات.</p>
+    <div class="bar">من <input type="date" id="xFrom"> إلى <input type="date" id="xTo"><button id="xGo" class="primary">صدّر</button></div></div>`;
+  $('xGo').onclick = () => exportExcel($('xFrom').value, $('xTo').value);
+}
 async function exportExcel(from, to) {
+  if (role() === 'viewer') return;
   if (!from || !to || to < from) return toast('حدد الفترة');
   if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
   toast('جاري التجهيز…', 10000);
   const ms = monthsBetween(from, to), docs = [];
-  for (let i = 0; i < ms.length; i += 10) docs.push(...(await getDocs(query(collection(db, 'att'), where('month', 'in', ms.slice(i, i + 10))))).docs.map((d) => d.data()));
+  if (seesAll()) for (let i = 0; i < ms.length; i += 10) docs.push(...(await getDocs(query(collection(db, 'att'), where('month', 'in', ms.slice(i, i + 10))))).docs.map((d) => d.data()));
+  else for (const sh of myGroups()) for (const m of ms) { const d = await getDoc(doc(db, 'att', `${sh}_${m}`)); if (d.exists()) docs.push(d.data()); }
   const recs = expandAtt(docs);
   const effX = (e, k) => { const r = recs.get(`${e.email}_${k}`); return r ? effective(r) : isWorkday(k, holidaySet()) ? { status: 'Active' } : null; };
   const dates = datesBetween(from, to), periods = S.calendar.periods;
@@ -814,7 +861,10 @@ async function exportExcel(from, to) {
   const lw = wb.addWorksheet('Pending Proof & Leaves', { views: [{ rightToLeft: true }] });
   lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'آخر موعد للإثبات', 'ملاحظات']).font = { bold: true };
   leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : '']));
-  const logs = await getDocs(query(collection(db, 'logs'), where('date', '>=', from), where('date', '<=', to)));
+  // السجل: الإدارة والأدمن الكل، والمشرف ورئيس القسم أقسامهم بس
+  const logDocs = seesAll() ? (await getDocs(query(collection(db, 'logs'), where('date', '>=', from), where('date', '<=', to)))).docs
+    : (S.user.groups || []).length ? (await getDocs(query(collection(db, 'logs'), where('group', 'in', S.user.groups.slice(0, 10))))).docs.filter((d) => { const k = d.data().date || ''; return k >= from && k <= to; }) : [];
+  const logs = { docs: logDocs };
   const gw = wb.addWorksheet('سجل التغييرات', { views: [{ rightToLeft: true }] });
   gw.addRow(['الوقت', 'بواسطة', 'النوع', 'الموظف', 'اليوم', 'قبل', 'بعد', 'ملاحظة']).font = { bold: true };
   logs.docs.map((d) => d.data()).sort((a, b) => (a.at?.toMillis() || 0) - (b.at?.toMillis() || 0)).forEach((l) =>
