@@ -52,6 +52,7 @@ const isFlex = (e) => !!e && flexSections().includes(e.sheet) && !flexExceptTeam
 function shiftOf(e, pk, k = '') {
   const ram = k ? ramadanAt(k) : ramadanPeriods().find((p) => p.key === pk);
   if (isFlex(e)) return ram ? FLEX_LABEL_RAMADAN : FLEX_LABEL;
+  const as = k ? assignShift(e, k) : ''; if (as) return as;
   if (ram) return e.shifts?.[ram.key] || '';
   return (pk && e.shifts?.[pk]) || '';
 }
@@ -68,6 +69,38 @@ const inRamadan = (k) => !!eventAt(k, calEvents(), 'ramadan');
 const ramadanPeriods = () => calEvents().filter((e) => e.kind === 'ramadan' && e.from && e.to).map((e) => ({ key: e.id, name: `${e.name}${e.expected ? ' (متوقع)' : ''}`, from: e.from, to: e.to, ramadan: true }));
 const ramadanAt = (k) => ramadanPeriods().find((p) => p.from <= k && k <= p.to) || null;
 const ramadanShifts = () => (Array.isArray(S.calendar.ramadanShifts) ? S.calendar.ramadanShifts : []);
+const eidShifts = () => (Array.isArray(S.calendar.eidShifts) ? S.calendar.eidShifts : []);
+const regShifts = () => (Array.isArray(S.calendar.shifts) ? S.calendar.shifts : SHIFTS);
+// ---------------- قوائم الشفتات: خانات «من» و«إلى» (تنحفظ نص مثل 8 AM - 4 PM عشان الشفتات المحفوظة تبقى نفسها) ----------------
+function tLabel(t) { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''} ${h < 12 ? 'AM' : 'PM'}`; }
+function tParse(x) {
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)$/i.exec(String(x).trim()); if (!m || +m[1] < 1 || +m[1] > 12 || +(m[2] || 0) > 59) return '';
+  return `${String((+m[1] % 12) + (/pm/i.test(m[3]) ? 12 : 0)).padStart(2, '0')}:${m[2] || '00'}`;
+}
+function shiftRange(lbl) { const p = String(lbl).split(/\s*-\s*/); if (p.length !== 2) return null; const a = tParse(p[0]), b = tParse(p[1]); return a && b ? [a, b] : null; }
+const shRow = (from = '', to = '', raw = '') => `<div class="shrow"${raw ? ` data-raw="${esc(raw)}"` : ''}><label>من <input type="time" class="shf" value="${esc(from)}"></label><label>إلى <input type="time" class="sht" value="${esc(to)}"></label>${raw ? `<span class="muted">${esc(raw)}</span>` : ''}<button type="button" class="shx" title="حذف الشفت">×</button></div>`;
+function shiftEditorHtml(id, list) {
+  const rows = list.map((x) => { const r = shiftRange(x); return r ? shRow(r[0], r[1]) : shRow('', '', x); }).join('') || shRow();
+  return `<div class="shed" id="${id}">${rows}</div><button type="button" class="shadd" data-ed="${id}">+ شفت</button>`;
+}
+function wireShiftEditor(id) {
+  const box = $(id);
+  box.parentElement.querySelector(`.shadd[data-ed="${id}"]`).onclick = () => { box.insertAdjacentHTML('beforeend', shRow()); box.lastElementChild.querySelector('.shf').focus(); };
+  box.onclick = (ev) => { if (ev.target.classList.contains('shx')) ev.target.closest('.shrow').remove(); };
+}
+function readShiftEditor(id) {
+  const out = [];
+  for (const r of $(id).querySelectorAll('.shrow')) {
+    const f = r.querySelector('.shf').value, t = r.querySelector('.sht').value;
+    if (!f && !t) { if (r.dataset.raw) out.push(r.dataset.raw); continue; }
+    if (!f || !t) return { err: 'كل شفت لازم له «من» و«إلى».' };
+    if (f === t) return { err: 'بداية الشفت ونهايته نفس الوقت.' };
+    out.push(`${tLabel(f)} - ${tLabel(t)}`);
+  }
+  const list = [...new Set(out)];
+  if (list.some((x) => x.length > 40)) return { err: 'كل شفت ما يتعدى 40 حرف' };
+  return { list };
+}
 const anyPeriod = (key) => S.calendar.periods.find((x) => x.key === key) || ramadanPeriods().find((x) => x.key === key) || null;
 // أعمدة الشفت في الجدول: قبل أول يوم وقبل بداية كل فترة، وعمود رمضان قبل أول يوم رمضان (أو أول الشهر لو رمضان مكمل)
 function shiftCols(dates) {
@@ -83,10 +116,15 @@ function shiftCols(dates) {
 const holidayAt = (k) => eventAt(k, calEvents(), 'holiday');
 // مفتاح التكليف: الإيميل|المناسبة|رقم اليوم
 const assignKey = (email, evId, n) => `${email}|${evId}|${n}`;
-function isAssigned(e, k) {
+// قيمة التكليف: false عطلة، true مكلّف (بدون شفت)، نص = مكلّف بهالشفت من شفتات الأعياد
+const asgOn = (v) => v === true || (typeof v === 'string' && v !== '');
+const asgVal = (v) => (asgOn(v) ? v : false);
+function assignVal(e, k) {
   const h = holidayAt(k); if (!h) return false;
-  return S.assignDocs.get(e.sheet)?.[assignKey(e.email, h.ev.id, h.n)] === true;
+  return asgVal(S.assignDocs.get(e.sheet)?.[assignKey(e.email, h.ev.id, h.n)]);
 }
+const isAssigned = (e, k) => asgOn(assignVal(e, k));
+function assignShift(e, k) { const v = assignVal(e, k); return typeof v === 'string' ? v : ''; }
 // نافذة التكليف (محفوظة في الإعدادات عشان القواعد تقراها): تفتح قبل العطلة بأسبوعين وتنقفل قبلها بثلاثة أيام
 const assignWin = (evId) => (S.calendar.assignWin || {})[evId] || null;
 function assignState(e, evId) {
@@ -511,7 +549,7 @@ function cellHtml(e, k) {
     if (rec?.fromTime) title += ` (${rec.fromTime}–${rec.toTime})`;
     if (eff.dflt) cls += ' dflt';
     if (h) {
-      title += ` – ${h.ev.name}${h.ev.expected ? ' (متوقع)' : ''}، اليوم ${h.n}${eff.status === 'Assigned' ? ' – مكلّف (يداوم)' : ''}`;
+      title += ` – ${h.ev.name}${h.ev.expected ? ' (متوقع)' : ''}، اليوم ${h.n}${eff.status === 'Assigned' ? ` – مكلّف (يداوم${assignShift(e, k) ? ' ' + assignShift(e, k) : ''})` : ''}`;
       const w = assignWin(h.ev.id);
       title += ast === 'open' ? ' – اضغط للتكليف' : ast === 'req' ? ' – التكليف مقفل: اضغط لطلب تعديل' : ast === 'soon' && w ? ` – التكليف يفتح ${w.open}` : '';
     }
@@ -884,7 +922,7 @@ async function createShiftRequest(emp, p, before, shift, lateReason) {
 }
 async function openShiftDialog(empId, periodKey, asReq = false) {
   const emp = S.employees.get(empId), p = anyPeriod(periodKey); if (!emp || !p) return;
-  const form = $('dlgForm'), cur = emp.shifts?.[periodKey] || '', list = p.ramadan ? ramadanShifts() : S.calendar.shifts;
+  const form = $('dlgForm'), cur = emp.shifts?.[periodKey] || '', list = p.ramadan ? ramadanShifts() : regShifts();
   form.innerHTML = `<h3>شفت ${esc(emp.nameAr)}</h3><div class="muted">فترة ${esc(p.name)}: ${p.from} إلى ${p.to}</div>
     ${asReq ? `<div class="reqnote">شفت هالفترة مقفل. التغيير يروح طلب للإدارة، وينطبق إذا وافقوا.${cur ? ` الشفت الحالي: <b>${esc(cur)}</b>` : ''}</div>` : ''}
     ${p.ramadan ? `<p class="muted">شفت رمضان يمشي على كل أيام رمضان، وبعده يرجع شفت الفترة.</p>${list.length ? '' : '<p class="reqnote">الأدمن ما حدد شفتات رمضان للحين.</p>'}` : ''}
@@ -933,16 +971,25 @@ async function writeAssign(emp, key, val, before, note, reqId = '') {
 async function openAssignDialog(empId, evId, asReq = false) {
   const emp = S.employees.get(empId), ev = calEvents().find((x) => x.id === evId); if (!emp || !ev) return;
   const cur = S.assignDocs.get(emp.sheet) || {}, days = datesBetween(ev.from, ev.to), w = assignWin(evId);
-  const form = $('dlgForm');
+  const form = $('dlgForm'), list = eidShifts(), flex = isFlex(emp), pick = !flex && list.length > 0;
+  const curOf = (n) => asgVal(cur[assignKey(empId, evId, n)]);
+  const shSel = (n) => { const sv = typeof curOf(n) === 'string' ? curOf(n) : ''; return `<select data-sh="${n}" aria-label="شفت اليوم ${n}"><option value="">الشفت</option>${[...new Set([...list, ...(sv && !list.includes(sv) ? [sv] : [])])].map((x) => `<option ${x === sv ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`; };
   form.innerHTML = `<h3>تكليف ${esc(emp.nameAr)}</h3><div class="muted">${esc(ev.name)}${ev.expected ? ' (متوقع)' : ''}: ${ev.from} إلى ${ev.to}</div>
     <p class="muted">اختر أيام العيد اللي يداوم فيها. التكليف مربوط برقم اليوم، فلو تقدّمت العطلة أو تأخرت بعد الرؤية يمشي معها. الباقين عطلة رسمية.</p>
     ${asReq ? `<div class="reqnote">التكليف انقفل ${w ? `(${w.lock})` : ''}. التغيير يروح طلب للإدارة، وينطبق إذا وافقوا.</div>` : ''}
-    <div class="asgdays">${days.map((k, i) => `<label><input type="checkbox" data-n="${i + 1}" ${cur[assignKey(empId, evId, i + 1)] === true ? 'checked' : ''}> اليوم ${i + 1}: ${DAY_AR[dayOfWeek(k)]} ${k}</label>`).join('')}</div>
+    ${flex ? '<p class="muted">دوامه مرن، فما يحتاج تختار له شفت.</p>' : pick ? '<p class="muted">اختر شفت لكل يوم يداوم فيه.</p>' : '<p class="reqnote">الأدمن ما حدد شفتات الأعياد للحين، فالتكليف ينحفظ بدون شفت.</p>'}
+    <div class="asgdays">${days.map((k, i) => `<div class="asgday"><label><input type="checkbox" data-n="${i + 1}" ${asgOn(curOf(i + 1)) ? 'checked' : ''}> اليوم ${i + 1}: ${DAY_AR[dayOfWeek(k)]} ${k}</label>${pick ? shSel(i + 1) : ''}</div>`).join('')}</div>
     ${asReq ? '<label>سبب التغيير بعد القفل (إجباري، 200 حرف)<input name="lateReason" maxlength="200"></label>' : ''}
     <div class="err" id="dlgErr"></div><div class="row"><button value="cancel">إلغاء</button><button id="dlgSave" class="primary">${asReq ? 'إرسال طلب' : 'حفظ'}</button></div>`;
+  form.querySelectorAll('[data-sh]').forEach((sel) => (sel.onchange = () => { if (sel.value) form.querySelector(`[data-n="${sel.dataset.sh}"]`).checked = true; }));
   $('dlgSave').onclick = async (ev2) => {
     ev2.preventDefault();
-    const changes = [...form.querySelectorAll('[data-n]')].map((c) => ({ n: c.dataset.n, val: c.checked, before: cur[assignKey(empId, evId, c.dataset.n)] === true })).filter((c) => c.val !== c.before);
+    const rows = [...form.querySelectorAll('[data-n]')].map((c) => {
+      const n = c.dataset.n, before = curOf(n), sh = form.querySelector(`[data-sh="${n}"]`)?.value || '';
+      return { n, before, miss: c.checked && pick && !sh, val: !c.checked ? false : sh || (typeof before === 'string' ? before : true) };
+    });
+    if (rows.some((r) => r.miss)) { $('dlgErr').textContent = 'اختر الشفت لكل يوم مكلّف.'; return; }
+    const changes = rows.filter((c) => c.val !== c.before);
     if (!changes.length) { $('dlg').close(); return; }
     $('dlgSave').disabled = true;
     try {
@@ -964,7 +1011,7 @@ async function openAssignDialog(empId, evId, asReq = false) {
 }
 const assignReqText = (r) => {
   const ev = calEvents().find((x) => x.id === r.event);
-  return `تكليف ${ev?.name || r.event}: ` + Object.entries(r.assign || {}).sort((a, b) => a[0] - b[0]).map(([n, v]) => `اليوم ${n} ${v ? 'تكليف' : 'عطلة'}`).join('، ');
+  return `تكليف ${ev?.name || r.event}: ` + Object.entries(r.assign || {}).sort((a, b) => a[0] - b[0]).map(([n, v]) => `اليوم ${n} ${asgOn(v) ? `تكليف${typeof v === 'string' ? ' ' + v : ''}` : 'عطلة'}`).join('، ');
 };
 
 // ---------------- شاشة اليوم ----------------
@@ -1213,7 +1260,7 @@ async function renderReqs(v) {
       try {
         await decide(r, 'approved');
         const cur = S.assignDocs.get(emp.sheet) || {};
-        for (const [n, val] of Object.entries(r.assign || {})) await writeAssign(emp, assignKey(r.empId, r.event, n), val, cur[assignKey(r.empId, r.event, n)] === true, `طلب تعديل تكليف بعد القفل من ${nm(r.by)} (${r.lateReason}) – وافق ${nm(S.me)}`, r.id);
+        for (const [n, val] of Object.entries(r.assign || {})) await writeAssign(emp, assignKey(r.empId, r.event, n), val, asgVal(cur[assignKey(r.empId, r.event, n)]), `طلب تعديل تكليف بعد القفل من ${nm(r.by)} (${r.lateReason}) – وافق ${nm(S.me)}`, r.id);
         delete v.dataset.hist; toast('انقبل الطلب وتغيّر التكليف');
       } catch (e) { b.disabled = false; toast(friendlyError(e) + ' – لو انقبل الطلب وما تغيّر التكليف كلم الأدمن.', 9000); }
       return;
@@ -1357,10 +1404,13 @@ async function renderAdmin(v) {
     <div class="tblwrap"><table class="list evs"><thead><tr><th>الاسم</th><th>النوع</th><th>من</th><th>إلى</th><th>متوقع</th><th>الرؤية</th><th>التكليف</th><th></th></tr></thead><tbody id="evBody"></tbody></table></div>
     <div class="bar"><button id="evAdd">+ إضافة عطلة</button><button id="evAddR">+ إضافة رمضان</button><span class="sp"></span><button id="hSave" class="primary">حفظ العطل</button></div>
    </div>
-   <div class="card"><h3>شفتات رمضان</h3>
-    <p class="muted">شفت بكل سطر (مثل 10 AM - 4 PM). القائد يختار منها في عمود «شفت رمضان» بالجدول، ويمشي على كل أيام رمضان. الأقسام المرنة دوامها في رمضان «${esc(FLEX_LABEL_RAMADAN)}» تلقائياً.</p>
-    <textarea id="rsTxt" rows="5">${esc(ramadanShifts().join('\n'))}</textarea>
-    <button id="rsSave">حفظ شفتات رمضان</button>
+   <div class="card wide"><h3>الشفتات</h3>
+    <p class="muted">كل شفت له «من» و«إلى». اضغط «+ شفت» لإضافة شفت، و«×» لحذفه. حذف شفت من القائمة ما يغيّر شفت موظف اختاره قبل. الأقسام المرنة دوامها تلقائي («${esc(FLEX_LABEL)}»، وفي رمضان «${esc(FLEX_LABEL_RAMADAN)}»).</p>
+    <div class="shcols">
+     <div><h4>الشفتات</h4><p class="muted">القائد يختار منها لكل فترة.</p>${shiftEditorHtml('shReg', regShifts())}<div><button id="shRegSave" class="primary">حفظ الشفتات</button></div></div>
+     <div><h4>شفتات رمضان</h4><p class="muted">القائد يختار منها في عمود «شفت رمضان»، ويمشي على كل أيام رمضان.</p>${shiftEditorHtml('shRam', ramadanShifts())}<div><button id="rsSave" class="primary">حفظ شفتات رمضان</button></div></div>
+     <div><h4>شفتات الأعياد</h4><p class="muted">القائد يختار منها للموظف المكلّف بأيام العيد والعطل الرسمية.</p>${shiftEditorHtml('shEid', eidShifts())}<div><button id="shEidSave" class="primary">حفظ شفتات الأعياد</button></div></div>
+    </div>
    </div>
    <div class="card"><h3>تجهيز البيانات</h3>
     <h3 style="margin-top:16px">استيراد الموظفين (أول مرة)</h3>
@@ -1668,14 +1718,18 @@ async function renderAdmin(v) {
   };
   evDraw();
   $('hSave').onclick = () => saveEvents(evs, 'العطل الرسمية ورمضان');
-  $('rsSave').onclick = async () => {
-    const list = [...new Set($('rsTxt').value.split('\n').map((l) => l.trim()).filter(Boolean))];
-    if (list.some((x) => x.length > 40)) return toast('كل شفت ما يتعدى 40 حرف');
+  const saveShiftList = async (field, id, note, cur, needOne = false) => {
+    const r = readShiftEditor(id); if (r.err) return toast(r.err);
+    if (needOne && !r.list.length) return toast('حط شفت واحد على الأقل');
     const batch = writeBatch(db);
-    const lastLogId = addLog(batch, { kind: 'config', path: 'config/calendar', before: { ramadanShifts: ramadanShifts().join(' | ') }, after: { ramadanShifts: list.join(' | ') }, note: 'شفتات رمضان' });
-    batch.set(doc(db, 'config', 'calendar'), { ramadanShifts: list, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId }, { merge: true });
-    try { await batch.commit(); toast('انحفظت شفتات رمضان'); } catch (e) { toast(friendlyError(e)); }
+    const lastLogId = addLog(batch, { kind: 'config', path: 'config/calendar', before: { [field]: cur.join(' | ') }, after: { [field]: r.list.join(' | ') }, note });
+    batch.set(doc(db, 'config', 'calendar'), { [field]: r.list, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId }, { merge: true });
+    try { await batch.commit(); S.calendar = { ...S.calendar, [field]: r.list }; toast(`انحفظت ${note}`); } catch (e) { toast(friendlyError(e)); }
   };
+  ['shReg', 'shRam', 'shEid'].forEach(wireShiftEditor);
+  $('shRegSave').onclick = () => saveShiftList('shifts', 'shReg', 'الشفتات', regShifts(), true);
+  $('rsSave').onclick = () => saveShiftList('ramadanShifts', 'shRam', 'شفتات رمضان', ramadanShifts());
+  $('shEidSave').onclick = () => saveShiftList('eidShifts', 'shEid', 'شفتات الأعياد', eidShifts());
   $('impGo').onclick = async () => {
     const file = $('impFile').files[0]; if (!file) return toast('اختر الملف');
     let data; try { data = JSON.parse(await file.text()); } catch { return toast('الملف مو JSON صحيح'); }

@@ -233,7 +233,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---------- تكليف العطل: مستند لكل قسم assign/{القسم}  { a: { 'email|المناسبة|رقم اليوم': true/false } } ----------
+    // ---------- تكليف العطل: مستند لكل قسم assign/{القسم}  { a: { 'email|المناسبة|رقم اليوم': true/false/الشفت } } ----------
     // التكليف برقم يوم العيد (يمشي مع التاريخ لو تقدمت العطلة أو تأخرت). النافذة في config/calendar.assignWin:
     // { المناسبة: { open, lock, days } } تفتح قبل العطلة بأسبوعين وتنقفل قبلها بثلاثة أيام
     function assignOk(sheet, key, a) {
@@ -244,7 +244,11 @@ service cloud.firestore {
         && w != null
         && todayKey() >= w.open && todayKey() < w.lock
         && parts[2].matches('^[1-9][0-9]?$') && int(parts[2]) <= w.days
-        && a.get(key, null) is bool;
+        && asgValOk(a.get(key, null));
+    }
+    // قيمة التكليف: false عطلة، true مكلّف، أو نص = مكلّف بشفت من شفتات الأعياد
+    function asgValOk(v) {
+      return v is bool || (v is string && v.size() >= 1 && v.size() <= 40);
     }
     // حساب الإدارة يطبّق طلب تعديل تكليف وافق عليه هو للتو (التكليف مقفل)
     function assignReqApplies(sheet) {
@@ -260,7 +264,7 @@ service cloud.firestore {
         && request.time < r.decidedAt + duration.value(30, 'm')
         && parts.size() == 3 && parts[0] == r.empId && parts[1] == r.event
         && empGroup(r.empId) == sheet
-        && val is bool && r.assign.get(parts[2], null) == val;
+        && asgValOk(val) && r.assign.get(parts[2], null) == val;
     }
     match /assign/{sheet} {
       allow read: if canSee(sheet);
