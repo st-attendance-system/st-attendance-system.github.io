@@ -15,7 +15,7 @@ import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
   eventsToHolidays, assignWindows, eventAt, holidaysToEvents, validateEvents, shiftEvent,
-} from './lib.js?v=1215q';
+} from './lib.js?v=1215r';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -343,6 +343,7 @@ function setView(v) {
   else if (v === 'dist') { loadDist(); return; }
   else if (v === 'coverage') subscribeRange(...monthEdges(S.month));
   else if (v === 'pending') subscribePending();
+  else if (v === 'report') { repFix(); subscribeRange(S.rep.from, S.rep.to); }
   render();
 }
 function monthEdges(ym) { const d = monthDates(ym); return [d[0], d[d.length - 1]]; }
@@ -401,7 +402,7 @@ function subscribePending() {
 
 function render() {
   const v = $('view'); if (v.hidden) return;
-  const fn = { month: renderMonth, day: renderDay, dist: renderDist, coverage: renderCoverage, rotation: renderRotation, pending: renderPending, reqs: renderReqs, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
+  const fn = { month: renderMonth, day: renderDay, dist: renderDist, coverage: renderCoverage, rotation: renderRotation, pending: renderPending, report: renderReport, reqs: renderReqs, log: renderLog, export: renderExport, admin: renderAdmin }[S.view];
   fn(v);
 }
 
@@ -1734,6 +1735,102 @@ function calendarRules(periods, holidays = S.calendar.holidays, events = calEven
 
 // ---------------- التصدير (نفس شكل الملف) ----------------
 // كل الأدوار عدا الاطلاع. كل واحد يصدّر الأقسام اللي يشوفها بس
+// ---------------- تقرير الغياب ----------------
+// فترة يحددها المستخدم (من/إلى، ممكن تعبر الشهور)، وكل واحد يشوف حسب صلاحيته (نفس أقسام الجدول وفرق الليدر).
+// يُحسب بأيام العمل بس. العطلة الرسمية والتكليف ما تنحسب غياب. «إجمالي الغياب» = إجازة + مرضية + بانتظار الإثبات + غير مبرر.
+const REP_ABS = ['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'];
+const REP_HOT = ['Pending Proof', 'Unexcused'];
+function repFix() {
+  if (!S.rep) { const t = todayRiyadh(), m = t.slice(0, 7) < FIRST_MONTH ? FIRST_MONTH : t.slice(0, 7) > LAST_MONTH ? LAST_MONTH : t.slice(0, 7); const [a, b] = monthEdges(m); S.rep = { from: a, to: b, section: '' }; }
+  const min = FIRST_MONTH + '-01', max = monthEdges(LAST_MONTH)[1];
+  if (S.rep.from < min) S.rep.from = min; if (S.rep.to > max) S.rep.to = max;
+  if (S.rep.to < S.rep.from) S.rep.to = S.rep.from;
+  if (datesBetween(S.rep.from, S.rep.to).length > 366) S.rep.to = addDays(S.rep.from, 365);
+}
+// أعمدة الحالات: كل حالة غير Active (الموقفة تطلع بس لو لها أيام بالفترة)
+function repCols(totals) {
+  return STATUSES.filter((st) => st.key !== 'Active' && (!offStatuses().includes(st.key) || totals[st.key])).map((st) => st.key)
+    .sort((a, b) => (REP_ABS.includes(b) - REP_ABS.includes(a)));
+}
+function reportData() {
+  const { from, to, section } = S.rep, hs = holidaySet();
+  const days = datesBetween(from, to).filter((k) => isWorkday(k, hs));
+  const sheets = section ? [section] : sectionKeys(), people = [], totals = {};
+  for (const sh of sheets) for (const e of empsOf(sh)) {
+    const c = {};
+    for (const k of days) {
+      const eff = effOf(e, k); if (!eff || eff.hol || eff.status === 'Active') continue;
+      c[eff.status] = (c[eff.status] || 0) + 1; totals[eff.status] = (totals[eff.status] || 0) + 1;
+      if (eff.auto) c.auto = (c.auto || 0) + 1;
+    }
+    c.abs = REP_ABS.reduce((n, st) => n + (c[st] || 0), 0);
+    people.push({ e, c });
+  }
+  // الملخص: قسم، وتحته فرقه لو أكثر من فريق
+  const groups = [];
+  for (const sh of sheets) {
+    const list = people.filter((p) => p.e.sheet === sh); if (!list.length) continue;
+    const sum = (ps) => ps.reduce((o, p) => { for (const [k, n] of Object.entries(p.c)) o[k] = (o[k] || 0) + n; return o; }, {});
+    const teams = [...new Set(list.map((p) => p.e.team || ''))].sort();
+    groups.push({ sheet: sh, n: list.length, c: sum(list), teams: teams.length > 1 ? teams.map((t) => { const ps = list.filter((p) => (p.e.team || '') === t); return { team: t || '—', n: ps.length, c: sum(ps) }; }) : [] });
+  }
+  people.sort((a, b) => b.c.abs - a.c.abs || (b.c.Unexcused || 0) - (a.c.Unexcused || 0) || (b.c['Pending Proof'] || 0) - (a.c['Pending Proof'] || 0) || String(a.e.nameAr).localeCompare(String(b.e.nameAr), 'ar'));
+  return { days: days.length, groups, people, totals, cols: repCols(totals) };
+}
+function renderReport(v) {
+  if (role() === 'viewer') { v.innerHTML = ''; return; }
+  repFix();
+  const R = reportData(), cols = R.cols;
+  const hd = cols.map((st) => { const si = statusInfo(st); return `<th style="background:${si.color};color:${si.fg}" title="${esc(si.ar)}">${esc(st)}</th>`; }).join('');
+  const cell = (c, st, hot) => { const n = c[st] || 0; const si = statusInfo(st); return `<td class="num"${hot && n && REP_HOT.includes(st) ? ` style="background:${si.color};color:${si.fg};font-weight:700"` : ''}>${n || ''}</td>`; };
+  let sum = '';
+  for (const g of R.groups) {
+    sum += `<tr class="rsec"><td><b>${esc(g.sheet)}</b></td><td class="num">${g.n}</td>${cols.map((st) => cell(g.c, st, true)).join('')}<td class="num"><b>${g.c.abs || 0}</b></td></tr>`;
+    for (const t of g.teams) sum += `<tr class="rteam"><td>${esc(t.team)}</td><td class="num">${t.n}</td>${cols.map((st) => cell(t.c, st, true)).join('')}<td class="num">${t.c.abs || 0}</td></tr>`;
+  }
+  const shown = R.people.filter((p) => cols.some((st) => p.c[st]));
+  const ppl = shown.map((p) => `<tr><td>${esc(p.e.nameAr)}</td><td>${esc(p.e.sheet)}</td><td>${esc(p.e.team || '')}</td><td>${esc(jobRole(p.e))}</td>${cols.map((st) => cell(p.c, st, true)).join('')}<td class="num"><b>${p.c.abs || ''}</b></td></tr>`).join('');
+  v.innerHTML = `<div class="bar"><span>من</span> <input type="date" id="rFrom" value="${S.rep.from}" min="${FIRST_MONTH}-01" max="${monthEdges(LAST_MONTH)[1]}">
+    <span>إلى</span> <input type="date" id="rTo" value="${S.rep.to}" min="${FIRST_MONTH}-01" max="${monthEdges(LAST_MONTH)[1]}">
+    <button type="button" id="rThis">هذا الشهر</button><button type="button" id="rPrev">الشهر الماضي</button>
+    <select id="rSec">${sectionOptions().replace(/ selected/g, '').replace(`value="${esc(S.rep.section)}"`, `value="${esc(S.rep.section)}" selected`)}</select>
+    <span class="sp"></span><button type="button" id="rXls" class="primary">تصدير Excel</button></div>
+    <p class="muted">أيام العمل بالفترة: ${R.days}. العطلة الرسمية والتكليف ما تنحسب. «إجمالي الغياب» = إجازة + مرضية + بانتظار الإثبات + غير مبرر.</p>
+    <div class="card wide"><h3>الملخص</h3><div class="tblwrap"><table class="list rep"><thead><tr><th>القسم / الفريق</th><th>الموظفين</th>${hd}<th>إجمالي الغياب</th></tr></thead><tbody>${sum || `<tr><td colspan="${cols.length + 3}" class="muted">ما فيه موظفين.</td></tr>`}</tbody></table></div></div>
+    <div class="card wide"><h3>الأشخاص <span class="muted">(${shown.length})</span></h3><div class="tblwrap"><table class="list rep"><thead><tr><th>الاسم</th><th>القسم</th><th>الفريق</th><th>Role</th>${hd}<th>إجمالي الغياب</th></tr></thead><tbody>${ppl || `<tr><td colspan="${cols.length + 5}" class="muted">الكل حاضر بهالفترة.</td></tr>`}</tbody></table></div></div>`;
+  const go = () => { repFix(); subscribeRange(S.rep.from, S.rep.to); render(); };
+  $('rFrom').onchange = (ev) => { if (ev.target.value) { S.rep.from = ev.target.value; go(); } };
+  $('rTo').onchange = (ev) => { if (ev.target.value) { S.rep.to = ev.target.value; go(); } };
+  $('rThis').onclick = () => { const m = todayRiyadh().slice(0, 7); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
+  $('rPrev').onclick = () => { const m = prevMonth(todayRiyadh().slice(0, 7)); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
+  $('rSec').onchange = (ev) => { S.rep.section = ev.target.value; render(); };
+  $('rXls').onclick = () => exportReport(R);
+}
+async function exportReport(R) {
+  if (role() === 'viewer') return;
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  const cols = R.cols, wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const fill = (hex) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex.replace('#', '').toUpperCase() } });
+  const head = (ws, row) => { const r = ws.addRow(row); r.font = { bold: true }; cols.forEach((st, i) => { r.getCell(row.length - cols.length - 1 + i + 1).fill = fill(statusInfo(st).color); }); };
+  const s1 = wb.addWorksheet('الملخص', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
+  s1.addRow([`تقرير الغياب من ${S.rep.from} إلى ${S.rep.to} (أيام العمل: ${R.days})`]).font = { bold: true };
+  head(s1, ['القسم', 'الفريق', 'الموظفين', ...cols, 'إجمالي الغياب']);
+  for (const g of R.groups) {
+    s1.addRow([g.sheet, 'الكل', g.n, ...cols.map((st) => g.c[st] || 0), g.c.abs || 0]).font = { bold: true };
+    for (const t of g.teams) s1.addRow([g.sheet, t.team, t.n, ...cols.map((st) => t.c[st] || 0), t.c.abs || 0]);
+  }
+  s1.getColumn(1).width = 22; s1.getColumn(2).width = 20;
+  const s2 = wb.addWorksheet('الأشخاص', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1, xSplit: 1 }] });
+  head(s2, ['الاسم', 'الايميل', 'القسم', 'الفريق', 'Role', ...cols, 'إجمالي الغياب']);
+  for (const p of R.people.filter((x) => cols.some((st) => x.c[st]))) {
+    const r = s2.addRow([p.e.nameAr, p.e.email, p.e.sheet, p.e.team || '', jobRole(p.e), ...cols.map((st) => p.c[st] || 0), p.c.abs || 0]);
+    cols.forEach((st, i) => { if (REP_HOT.includes(st) && p.c[st]) r.getCell(6 + i).fill = fill(statusInfo(st).color); });
+  }
+  s2.getColumn(1).width = 28; s2.getColumn(2).width = 26;
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `تقرير الغياب ${S.rep.from} - ${S.rep.to}.xlsx`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 function renderExport(v) {
   if (role() === 'viewer') { v.innerHTML = ''; return; }
   if (v.dataset.built === 'export') return; v.dataset.built = 'export';

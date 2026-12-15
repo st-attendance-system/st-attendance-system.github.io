@@ -165,3 +165,7 @@ td.shift.ram, th.shift.ram { background: #fef3c7; }
 .card.wide { grid-column: 1 / -1; }
 table.list.evs input[type=date] { width: 9.5em; }
 table.list.evs td.acts button { margin: 0 2px; white-space: nowrap; }
+/* تقرير الغياب */
+table.list.rep td.num { text-align: center; }
+table.list.rep tr.rsec td { background: #eef2f7; }
+table.list.rep tr.rteam td:first-child { padding-inline-start: 22px; color: #475569; }
