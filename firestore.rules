@@ -20,7 +20,12 @@ service cloud.firestore {
     // الأدوار: viewer اطلاع، editor مشرف/قائد (أقسامه)، head رئيس قسم (أقسامه)، manager حساب الإدارة (كل الأقسام)، admin
     function role() { return userDoc().data.role; }
     function isAdmin() { return isUser() && role() == 'admin'; }
-    function isEditor() { return isUser() && role() in ['editor', 'head', 'manager', 'admin']; }
+    function isEditor() { return isUser() && role() in ['leader', 'editor', 'head', 'manager', 'admin']; }
+    // الليدر: فرقه بس (teams = ['القسم|الفريق', ...]، فريقه + استثناءات الأدمن)
+    function isLeaderOf(emp) {
+      return isUser() && role() == 'leader'
+        && (empGroup(emp) + '|' + roster().emps.get(emp, {'team': ''}).get('team', '')) in userDoc().data.get('teams', []);
+    }
     function seesAll() { return isUser() && role() in ['admin', 'manager']; }
     function canEditGroup(g) {
       return isUser() && (role() in ['admin', 'manager'] || (role() in ['editor', 'head'] && g in userDoc().data.groups));
@@ -45,8 +50,9 @@ service cloud.firestore {
     match /users/{email} {
       allow read: if signedIn() && ((email == me() && resource.data.uid == request.auth.uid) || isAdmin());
       allow create, update: if isAdmin() && email == email.lower()
-        && request.resource.data.role in ['viewer', 'editor', 'head', 'manager', 'admin']
+        && request.resource.data.role in ['viewer', 'leader', 'editor', 'head', 'manager', 'admin']
         && request.resource.data.groups is list
+        && request.resource.data.get('teams', []) is list
         && request.resource.data.active is bool
         && request.resource.data.uid is string
         && request.resource.data.get('mustChange', false) is bool
@@ -130,7 +136,7 @@ service cloud.firestore {
         && validCell(nc, date)
         && isUser()
         && (role() == 'admin'
-            || ((role() == 'manager' || (role() in ['editor', 'head'] && sheet in userDoc().data.groups))
+            || ((role() == 'manager' || (role() in ['editor', 'head'] && sheet in userDoc().data.groups) || isLeaderOf(parts[0]))
                 && nc.status != 'Unexcused'
                 // الحالات اللي أوقفها الأدمن (مثل Online)
                 && !(nc.status in cal().get('offStatuses', []))
@@ -141,7 +147,25 @@ service cloud.firestore {
                 // إقفال الأدمن للتقييم الشهري
                 && lockOk(locksDays().get(date, {'locked': false, 'exceptPending': false}), pend)
                 // بعد انتهاء مهلة الإثبات ما يعدلها إلا الأدمن
-                && (!pend || request.time <= old.proofDeadline)));
+                && (!pend || request.time <= old.proofDeadline))
+            // حساب الإدارة يطبّق طلب تعديل وافق عليه هو للتو (اليوم مقفل)
+            || reqApplies(parts[0], date, nc));
+    }
+    // ---------- طلبات التعديل بعد الإقفال ----------
+    // reqs/{id} { group, empId, dates, cells: {date: خانة}, status, lateReason, state, by, at, decidedBy, decidedAt, rejectReason }
+    function reqApplies(emp, date, nc) {
+      return role() == 'manager'
+        && request.resource.data.get('req', '') is string
+        && request.resource.data.get('req', '').matches('^[A-Za-z0-9]{10,40}$')
+        && reqDocApplies(getAfter(/databases/$(database)/documents/reqs/$(request.resource.data.req)).data, emp, date, nc);
+    }
+    function reqDocApplies(r, emp, date, nc) {
+      return r.state == 'approved' && r.decidedBy == me()
+        && request.time < r.decidedAt + duration.value(30, 'm')
+        && r.empId == emp
+        && r.cells.get(date, null) == nc
+        && nc.status != 'Unexcused'
+        && !(nc.status in cal().get('offStatuses', []));
     }
 
     match /att/{docId} {
@@ -155,7 +179,7 @@ service cloud.firestore {
         && docId == request.resource.data.sheet + '_' + request.resource.data.month
         && request.resource.data.c == {};
       allow update: if stamped() && logged()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['c', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['c', 'cells', 'req', 'updatedBy', 'updatedAt', 'lastLogId'])
         && request.resource.data.cells is list
         && request.resource.data.cells.size() == 1
         && request.resource.data.c.diff(resource.data.c).affectedKeys().hasOnly(request.resource.data.cells)
@@ -181,10 +205,43 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['s', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
         && request.resource.data.s is map
         && (isAdmin()
-            || (canEditGroup(sheet)
+            || ((canEditGroup(sheet) || isLeaderOf(request.resource.data.cells[0].split('[|]')[0]))
                 && request.resource.data.cells is list && request.resource.data.cells.size() == 1
                 && request.resource.data.s.diff(resource.data.s).affectedKeys().hasOnly(request.resource.data.cells)
                 && shiftOk(sheet, request.resource.data.cells[0], request.resource.data.s)));
+      allow delete: if false;
+    }
+
+    match /reqs/{reqId} {
+      allow read: if seesAll() || (isUser() && role() in ['editor', 'head'] && resource.data.group in userDoc().data.groups);
+      // المشرف ورئيس القسم يطلبون على أقسامهم
+      allow create: if isUser() && role() in ['editor', 'head']
+        && request.resource.data.keys().hasOnly(['group', 'empId', 'dates', 'cells', 'status', 'lateReason', 'state', 'by', 'at', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.group is string
+        && request.resource.data.group in userDoc().data.groups
+        && request.resource.data.empId is string
+        && empGroup(request.resource.data.empId) == request.resource.data.group
+        && request.resource.data.state == 'pending'
+        && request.resource.data.by == me() && request.resource.data.at == request.time
+        && request.resource.data.dates is list
+        && request.resource.data.dates.size() >= 1 && request.resource.data.dates.size() <= 31
+        && request.resource.data.cells is map
+        && request.resource.data.cells.size() == request.resource.data.dates.size()
+        && request.resource.data.cells.keys().hasOnly(request.resource.data.dates)
+        && request.resource.data.status is string
+        && !(request.resource.data.status in ['Unexcused'])
+        && request.resource.data.lateReason is string
+        && request.resource.data.lateReason.size() >= 3 && request.resource.data.lateReason.size() <= 200
+        && stamped() && logged();
+      // الأدمن والإدارة يوافقون أو يرفضون (الرفض بسبب إجباري)
+      allow update: if seesAll() && resource.data.state == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state', 'decidedBy', 'decidedAt', 'rejectReason', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.state in ['approved', 'rejected']
+        && request.resource.data.decidedBy == me() && request.resource.data.decidedAt == request.time
+        && (request.resource.data.state == 'approved'
+            || (request.resource.data.get('rejectReason', '') is string
+                && request.resource.data.get('rejectReason', '').size() >= 3 && request.resource.data.get('rejectReason', '').size() <= 200))
+        && stamped() && logged();
       allow delete: if false;
     }
 
@@ -196,12 +253,12 @@ service cloud.firestore {
         && request.resource.data.by == me()
         && request.resource.data.at == request.time
         && ((isEditor()
-             && request.resource.data.kind in ['attendance', 'shift', 'employee', 'user', 'config']
-             && (request.resource.data.kind in ['attendance', 'shift'] || isAdmin()))
+             && request.resource.data.kind in ['attendance', 'shift', 'request', 'employee', 'user', 'config']
+             && (request.resource.data.kind in ['attendance', 'shift', 'request'] || isAdmin()))
             || (request.resource.data.kind == 'self' && request.resource.data.path == 'users/' + me()))
         && request.resource.data.path is string
         // السطر لازم يخص المستند اللي انكتب معه
-        && request.resource.data.path.matches('^(att|shifts|users|config)/[^/]+$')
+        && request.resource.data.path.matches('^(att|shifts|users|config|reqs)/[^/]+$')
         && getAfter(path('/databases/' + database + '/documents/' + request.resource.data.path)).data.lastLogId == logId;
       allow update, delete: if false;
     }
