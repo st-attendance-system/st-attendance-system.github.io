@@ -69,3 +69,28 @@ export function validate(status, f, isAdmin) {
 }
 
 export function periodFor(k, periods) { return periods.find((p) => k >= p.from && k <= p.to) || null; }
+
+// رصيد الإجازات بالأيام التقويمية: من أول يوم إجازة لآخر يوم، والجمعة والسبت والعطل اللي بينها تنحسب.
+// days: قائمة { date, status, sahl } لخانات الموظف المسجلة (بالحالة الفعلية). holidaySet: العطل.
+// Vacation تنخصم، و Pending Proof محجوز، و Unexcused (بعد المهلة) ما ينحسب.
+export function leaveUsage(days, holidaySet, year) {
+  const y = String(year), byDate = new Map();
+  for (const d of days) if (d.date.slice(0, 4) === y) byDate.set(d.date, d);
+  const keep = [...byDate.values()].filter((d) => d.status === 'Vacation' || d.status === 'Pending Proof').sort((a, b) => (a.date < b.date ? -1 : 1));
+  const runs = [];
+  for (const d of keep) {
+    const last = runs[runs.length - 1];
+    let joins = false;
+    if (last && last.status === d.status) {
+      joins = true;
+      for (let k = addDays(last.to, 1); k < d.date; k = addDays(k, 1)) {
+        if (isWorkday(k, holidaySet) || (byDate.has(k) && byDate.get(k).status !== d.status)) { joins = false; break; }
+      }
+    }
+    if (joins) { last.to = d.date; if (d.sahl && !last.sahls.includes(d.sahl)) last.sahls.push(d.sahl); }
+    else runs.push({ status: d.status, from: d.date, to: d.date, sahls: d.sahl ? [d.sahl] : [] });
+  }
+  let used = 0, reserved = 0;
+  for (const r of runs) { r.days = datesBetween(r.from, r.to).length; if (r.status === 'Vacation') used += r.days; else reserved += r.days; }
+  return { used, reserved, runs };
+}

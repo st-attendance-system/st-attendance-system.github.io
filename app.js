@@ -8,12 +8,12 @@ import {
   writeBatch, serverTimestamp, Timestamp, FieldPath,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig, ALLOWED_EMAIL_DOMAIN } from './config.js';
-import { STATUSES, OFF_STATUSES, SHIFTS, PERIODS, HOLIDAYS, SECTION_ORDER, FIRST_MONTH, LAST_MONTH } from './defaults.js';
+import { STATUSES, OFF_STATUSES, SHIFTS, PERIODS, HOLIDAYS, SECTION_ORDER, FIRST_MONTH, LAST_MONTH, LEAVE_YEAR, LEAVE_BASE } from './defaults.js';
 // الحالات اللي أوقفها الأدمن (ما يختارها القادة)
 const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
-  statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek,
+  statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
 } from './lib.js';
 
 const app = initializeApp(firebaseConfig);
@@ -27,6 +27,8 @@ const S = {
   view: 'month', month: defaultMonth(), section: '', day: todayRiyadh(), unsub: [], viewUnsub: null,
   // التوزيع اليوم: الأصل حاضر (Active) بس، والفريق يغير الفلاتر
   dist: { day: todayRiyadh(), statuses: ['Active'], section: '', team: '', role: '', q: '' },
+  // رصيد الإجازات: config/leave { year, base, custom: { email: رقم أو null (بدون رصيد) } }، وخانات السنة كاملة
+  leave: { year: LEAVE_YEAR, base: LEAVE_BASE, custom: {} }, yearDocs: new Map(), yearByEmp: new Map(), yearUnsub: null,
 };
 function defaultMonth() {
   const t = todayRiyadh().slice(0, 7);
@@ -135,10 +137,12 @@ function startBaseListeners() {
     S.employees = new Map(Object.entries(d.exists() ? d.data().emps || {} : {}));
     // أقسامي ممكن تتغير لو الأدمن نقلني قسم: نعيد الاشتراك في جداولها
     const gk = seesAll() ? '*' : myGroups().sort().join('|');
-    if (gk !== S.gkey) { S.gkey = gk; subscribeShifts(); setView(S.view); return; }
+    if (gk !== S.gkey) { S.gkey = gk; subscribeShifts(); subscribeYear(); setView(S.view); return; }
     mergeShifts(); render();
   }));
   S.unsub.push(() => S.shiftsUnsub?.());
+  S.unsub.push(() => S.yearUnsub?.());
+  S.unsub.push(onSnapshot(doc(db, 'config', 'leave'), (d) => { S.leave = { year: LEAVE_YEAR, base: LEAVE_BASE, custom: {}, ...(d.exists() ? d.data() : {}) }; subscribeYear(); render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'calendar'), (d) => { if (d.exists()) S.calendar = { ...S.calendar, ...d.data() }; render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'sections'), (d) => { S.sections = d.exists() ? d.data().sections || {} : {}; render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'locks'), (d) => { S.locks = new Map(Object.entries(d.exists() ? d.data().days || {} : {})); render(); }));
@@ -159,6 +163,62 @@ function subscribeShifts() {
     S.shiftDocs.set(sh, d.exists() ? d.data().s || {} : {}); mergeShifts(); render();
   }, onErr));
   S.shiftsUnsub = () => us.forEach((f) => f());
+}
+
+// ---------------- رصيد الإجازات ----------------
+// خانات السنة كاملة لأقسامي (الإدارة والأدمن الكل)، عشان نحسب المخصوم والمحجوز
+function subscribeYear() {
+  S.yearUnsub?.(); S.yearDocs = new Map(); S.yearByEmp = new Map();
+  const y = String(S.leave.year || LEAVE_YEAR), months = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`);
+  const onErr = (e) => toast(friendlyError(e));
+  const done = () => { buildYear(); render(); };
+  if (seesAll()) {
+    const us = [0, 10].map((i) => onSnapshot(query(collection(db, 'att'), where('month', 'in', months.slice(i, i + 10))), (snap) => {
+      const part = months.slice(i, i + 10);
+      for (const k of [...S.yearDocs.keys()]) if (part.includes(S.yearDocs.get(k).month)) S.yearDocs.delete(k);
+      snap.docs.forEach((d) => S.yearDocs.set(d.id, d.data())); done();
+    }, onErr));
+    S.yearUnsub = () => us.forEach((f) => f());
+    return;
+  }
+  const us = [];
+  for (const sh of myGroups()) for (const m of months) us.push(onSnapshot(doc(db, 'att', `${sh}_${m}`), (d) => {
+    if (d.exists()) S.yearDocs.set(d.id, d.data()); else S.yearDocs.delete(d.id); done();
+  }, () => {}));
+  S.yearUnsub = () => us.forEach((f) => f());
+}
+function buildYear() {
+  const by = new Map();
+  for (const r of expandAtt([...S.yearDocs.values()]).values()) {
+    const eff = effective(r); if (!eff) continue;
+    if (!by.has(r.empId)) by.set(r.empId, []);
+    by.get(r.empId).push({ date: r.date, status: eff.status, sahl: r.sahl || '' });
+  }
+  S.yearByEmp = by;
+}
+// null = بدون رصيد (ما ينحسب له شي)
+function entitlementOf(email) {
+  const c = S.leave.custom || {};
+  if (Object.prototype.hasOwnProperty.call(c, email)) return c[email] === null ? null : Number(c[email]);
+  return Number(S.leave.base ?? LEAVE_BASE);
+}
+function balanceOf(e) {
+  const ent = entitlementOf(e.email); if (ent === null) return null;
+  const u = leaveUsage(S.yearByEmp.get(e.email) || [], holidaySet(), S.leave.year || LEAVE_YEAR);
+  return { ent, left: ent - u.used, ...u };
+}
+const balanceText = (b) => b ? `${b.left}${b.reserved ? ` (محجوز ${b.reserved})` : ''}` : '—';
+const balanceCls = (b) => !b ? 'bal none' : b.left <= 0 ? 'bal out' : b.left <= 5 ? 'bal warn' : 'bal';
+// المشرف والقائد يشوفون رصيد موظفينهم، والـ Viewer رصيده هو بس
+const showsBalance = (e) => role() !== 'viewer' || e.email === S.me;
+function openBalanceDialog(email) {
+  const e = S.employees.get(email), b = e && balanceOf(e); if (!b) return;
+  const rows = b.runs.map((r) => `<tr><td>${r.from === r.to ? r.from : `${r.from} → ${r.to}`}</td><td>${r.days}</td><td>${r.status === 'Vacation' ? 'مخصوم' : 'محجوز (Pending Proof)'}</td><td>${esc(r.sahls.join('، '))}</td></tr>`).join('');
+  openDialog(`<h3>إجازات ${esc(e.nameAr)} في ${esc(String(S.leave.year || LEAVE_YEAR))}</h3>
+    <p>الرصيد ${b.ent} يوم · المخصوم ${b.used} · المحجوز ${b.reserved} · <b>المتبقي ${b.left}</b></p>
+    ${b.runs.length ? `<table class="list"><thead><tr><th>التاريخ</th><th>الأيام</th><th>النوع</th><th>رقم سهل</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">ما سجل إجازات للحين.</p>'}
+    <p class="muted">العد بالأيام التقويمية: الجمعة والسبت والعطل اللي داخل الإجازة تنحسب.</p>
+    <div class="bar"><button value="ok" class="primary">تم</button></div>`);
 }
 
 function mergeShifts() {
@@ -324,11 +384,13 @@ function renderMonth(v) {
   const cols = []; dates.forEach((k, i) => { const p = periodFor(k, periods); if (p && (i === 0 || p.from === k)) cols.push({ shift: p }); cols.push({ date: k }); });
   const head = cols.map((c) => c.shift ? `<th class="shift">الشفت<br>${esc(c.shift.name)}</th>`
     : `<th class="${holidayName(c.date) ? 'hol' : isWeekend(c.date) ? 'wk' : ''}">${DAY_AR[dayOfWeek(c.date)].slice(0, 3)}<br>${+c.date.slice(8)}</th>`).join('');
+  const balHead = `<th class="balh" title="رصيد إجازات ${esc(String(S.leave.year || LEAVE_YEAR))}: المتبقي (والمحجوز بانتظار الإثبات)">الرصيد</th>`;
   let body = '';
   for (const sh of sheets) {
-    body += sectionHeaderHtml(sh, cols.length + 1);
+    body += sectionHeaderHtml(sh, cols.length + 2);
     for (const e of empsOf(sh)) {
       body += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td class="name">${esc(e.nameAr)}<span class="role">${esc(e.role)}</span></td>`;
+      if (showsBalance(e)) { const b = balanceOf(e); body += `<td class="${balanceCls(b)}" data-bal="${esc(e.email)}">${esc(balanceText(b))}</td>`; } else body += '<td class="bal none"></td>';
       for (const c of cols) {
         if (c.shift) body += `<td class="shift${canEdit(e.group) && shiftOpen(c.shift) ? ' can' : ''}" data-emp="${esc(e.email)}" data-period="${c.shift.key}">${esc(e.shifts?.[c.shift.key] || '')}</td>`;
         else body += cellHtml(e, c.date);
@@ -338,11 +400,12 @@ function renderMonth(v) {
   }
   v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
     <span class="sp"></span>${legend()}</div>
-    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeMonth(); };
   $('sSel').onchange = (ev) => { S.section = ev.target.value; render(); };
   v.querySelectorAll('td.cell.can').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date)));
   v.querySelectorAll('td.shift.can').forEach((td) => (td.onclick = () => openShiftDialog(td.dataset.emp, td.dataset.period)));
+  v.querySelectorAll('td[data-bal]').forEach((td) => (td.onclick = () => openBalanceDialog(td.dataset.bal)));
 }
 
 // ---------------- الكتابة مع السجل ----------------
@@ -680,6 +743,14 @@ async function renderAdmin(v) {
       <td><select data-move="${esc(e.email)}">${secs.map((s) => `<option ${s === e.sheet ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
       <td>${e.active === false ? `<button data-eon="${esc(e.email)}">إظهار</button>` : `<button data-eoff="${esc(e.email)}">حذف (إخفاء)</button>`}</td></tr>`).join('')}</tbody></table></details>
    </div>
+   <div class="card"><h3>رصيد الإجازات ${esc(String(S.leave.year || LEAVE_YEAR))}</h3>
+    <div class="bar">الرصيد لكل موظف <input id="lvBase" type="number" min="0" max="365" style="width:80px" value="${esc(String(S.leave.base ?? LEAVE_BASE))}"> يوم <button id="lvBaseSave">حفظ</button></div>
+    <p class="muted">استثناءات (رصيد مختلف أو بدون رصيد):</p>
+    <table class="list"><tbody>${Object.entries(S.leave.custom || {}).map(([em, val]) => `<tr><td>${esc(S.employees.get(em)?.nameAr || em)}</td><td>${val === null ? 'بدون رصيد' : esc(String(val)) + ' يوم'}</td><td><button data-lvdel="${esc(em)}">شيل</button></td></tr>`).join('') || '<tr><td class="muted">ما فيه استثناءات</td></tr>'}</tbody></table>
+    <div class="bar"><select id="lvEmp">${[...S.employees.values()].filter((e) => e.active !== false).sort((a, b) => a.nameAr.localeCompare(b.nameAr, 'ar')).map((e) => `<option value="${esc(e.email)}">${esc(e.nameAr)} (${esc(e.sheet)})</option>`).join('')}</select>
+      <input id="lvDays" type="number" min="0" max="365" style="width:80px" placeholder="أيام"><label><input type="checkbox" id="lvNone"> بدون رصيد</label><button id="lvAdd" class="primary">حفظ الاستثناء</button></div>
+    <p class="muted">ينخصم Vacation بس بالأيام التقويمية، و Pending Proof يطلع محجوز لين ينضاف رقم سهل أو يتحول Unexcused.</p>
+   </div>
    <div class="card"><h3>الحالات المتاحة للقادة</h3>
     <p class="muted">شِل الصح عن الحالة عشان توقفها مؤقتاً. الأيام المسجلة عليها قبل تبقى مثل ما هي، والأدمن يقدر يستخدمها دايماً.</p>
     <div class="bar">${STATUSES.filter((s) => !['Active', 'Unexcused'].includes(s.key)).map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-st="${esc(s.key)}" ${offStatuses().includes(s.key) ? '' : 'checked'}>${esc(s.key)} – ${esc(s.ar)}</label>`).join(' ')}</div>
@@ -695,6 +766,25 @@ async function renderAdmin(v) {
    </div></div>`;
   v.dataset.built = 'admin' + S.employees.size;
   const reb = () => { v.dataset.built = ''; render(); };
+  const saveLeave = async (next, note) => {
+    const batch = writeBatch(db);
+    const lastLogId = addLog(batch, { kind: 'config', path: 'config/leave', before: { base: S.leave.base, custom: S.leave.custom || {} }, after: { base: next.base, custom: next.custom }, note });
+    batch.set(doc(db, 'config', 'leave'), { year: S.leave.year || LEAVE_YEAR, base: next.base, custom: next.custom, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+    await batch.commit();
+  };
+  $('lvBaseSave').onclick = async () => {
+    const n = Number($('lvBase').value); if (!Number.isInteger(n) || n < 0 || n > 365) return toast('اكتب عدد أيام صحيح');
+    try { await saveLeave({ base: n, custom: { ...(S.leave.custom || {}) } }, 'رصيد الإجازات الافتراضي'); toast('انحفظ'); reb(); } catch (e) { toast(friendlyError(e)); }
+  };
+  $('lvAdd').onclick = async () => {
+    const em = $('lvEmp').value, none = $('lvNone').checked, n = Number($('lvDays').value);
+    if (!none && (!$('lvDays').value || !Number.isInteger(n) || n < 0 || n > 365)) return toast('اكتب عدد الأيام أو اختر بدون رصيد');
+    try { await saveLeave({ base: S.leave.base ?? LEAVE_BASE, custom: { ...(S.leave.custom || {}), [em]: none ? null : n } }, 'استثناء رصيد إجازات'); toast('انحفظ'); reb(); } catch (e) { toast(friendlyError(e)); }
+  };
+  v.querySelectorAll('[data-lvdel]').forEach((b) => (b.onclick = async () => {
+    const custom = { ...(S.leave.custom || {}) }; delete custom[b.dataset.lvdel];
+    try { await saveLeave({ base: S.leave.base ?? LEAVE_BASE, custom }, 'شيل استثناء رصيد'); reb(); } catch (e) { toast(friendlyError(e)); }
+  }));
 
   const saveUser = async (id, data, note) => {
     const batch = writeBatch(db);
@@ -948,7 +1038,7 @@ async function exportExcel(from, to) {
   for (const sh of sectionKeys()) {
     const emps = empsOf(sh); if (!emps.length) continue;
     const ws = wb.addWorksheet(sh.slice(0, 31), { views: [{ rightToLeft: true, state: 'frozen', xSplit: 1, ySplit: 1 }] });
-    ws.addRow(['الاسم', 'الايميل', 'Name', 'الفريق', 'role', 'إجمالي أيام الإجازة (Vacation + Sick Leave)', ...cols.map((c) => c.shift ? 'الشفت' : c.date)]).font = { bold: true };
+    ws.addRow(['الاسم', 'الايميل', 'Name', 'الفريق', 'role', 'إجمالي أيام الإجازة (Vacation + Sick Leave)', `رصيد الإجازات المتبقي ${S.leave.year || LEAVE_YEAR}`, `محجوز (Pending Proof)`, ...cols.map((c) => c.shift ? 'الشفت' : c.date)]).font = { bold: true };
     for (const e of emps) {
       let leaves = 0; const vals = [], fills = [];
       for (const c of cols) {
@@ -957,8 +1047,10 @@ async function exportExcel(from, to) {
         if (eff && ['Vacation', 'Sick Leave'].includes(eff.status)) leaves++;
         vals.push(eff ? eff.status : ''); fills.push(eff ? statusInfo(eff.status).color : holidayName(c.date) ? '#e0e7ff' : isWeekend(c.date) ? '#f1f1f1' : null);
       }
-      const row = ws.addRow([e.nameAr, e.email, e.nameEn, e.team, e.role, leaves, ...vals]);
-      fills.forEach((f, i) => { if (f) row.getCell(7 + i).fill = fill(f); });
+      const b = balanceOf(e);
+      const row = ws.addRow([e.nameAr, e.email, e.nameEn, e.team, e.role, leaves, b ? b.left : 'بدون رصيد', b ? b.reserved : '', ...vals]);
+      fills.forEach((f, i) => { if (f) row.getCell(9 + i).fill = fill(f); });
+      if (b && b.left <= 5) row.getCell(7).fill = fill(b.left <= 0 ? '#fecaca' : '#fde68a');
       if (isLeadRow(e)) row.getCell(1).font = { bold: true };
     }
     ws.getColumn(1).width = 28; ws.getColumn(2).width = 26; ws.getColumn(3).width = 24;

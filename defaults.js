@@ -53,3 +53,7 @@ export const PROOF_WORKDAYS = 3;          // مهلة الإثبات
 export const WEEKEND = [5, 6];            // الجمعة والسبت (getUTCDay)
 export const FIRST_MONTH = '2026-12';     // أول شهر يظهر في القائمة
 export const LAST_MONTH = '2027-12';
+
+// رصيد الإجازات: السنة والرصيد الافتراضي. الاستثناءات (رصيد مختلف أو بدون رصيد) يحددها الأدمن في config/leave
+export const LEAVE_YEAR = 2027;
+export const LEAVE_BASE = 30;

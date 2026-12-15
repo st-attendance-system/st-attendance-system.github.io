@@ -83,3 +83,10 @@ table.list tr.can:hover td { background: #f1f5f9; }
 @media (max-width: 700px) { .top h1 { font-size: 28px; } .brand img { width: 104px; } .wrap { padding-inline: 12px; } }
 [hidden] { display: none !important; }
 .tabsbar:has(nav[hidden]) { display: none; }
+
+/* رصيد الإجازات */
+table.grid th.balh { min-width: 70px; background: #e9eff5; font-size: 12px; }
+table.grid td.bal { text-align: center; font-weight: 700; white-space: nowrap; cursor: pointer; background: #f4f8fb; color: var(--navy); font-size: 13px; }
+table.grid td.bal.warn { background: #fde68a; color: #713f12; }
+table.grid td.bal.out { background: #fecaca; color: #7f1d1d; }
+table.grid td.bal.none { cursor: default; color: var(--mute); font-weight: 400; }
