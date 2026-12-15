@@ -50,7 +50,7 @@ const allSectionKeys = () => {
   return [...keys].filter((k) => [...S.employees.values()].some((e) => e.sheet === k) || S.sections[k]);
 };
 const sectionKeys = () => seesAll() ? allSectionKeys() : allSectionKeys().filter((k) => myGroups().includes(k));
-function openDialog(html) { $('dlgForm').innerHTML = html; $('dlg').showModal(); }
+function openDialog(html) { $('dlgForm').innerHTML = html; if (!$('dlg').open) $('dlg').showModal(); }
 function toast(msg, ms = 3500) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms); }
 function friendlyError(e) {
   if (e?.code === 'permission-denied') return 'ما عندك صلاحية لهذا التعديل (قسم ثاني، أو يوم مقفل، أو مهلة الإثبات انتهت).';
@@ -707,6 +707,11 @@ async function renderAdmin(v) {
     const app2 = initializeApp(firebaseConfig, 'creator-' + Date.now());
     const auth2 = initializeAuth(app2, { persistence: inMemoryPersistence });
     try { const cred = await createUserWithEmailAndPassword(auth2, email, pw); return cred.user.uid; }
+    catch (e) {
+      // الحساب انشأ قبل بس صلاحيته ما انحفظت (مثلاً انقطع الرفع): نجيب رقمه بكلمة أول دخول ونكمل
+      if (e?.code !== 'auth/email-already-in-use') throw e;
+      try { const cred = await signInWithEmailAndPassword(auth2, email, pw); return cred.user.uid; } catch (_) { throw e; }
+    }
     finally { await signOut(auth2).catch(() => {}); }
   };
   const createErr = (e, email) => e?.code === 'auth/email-already-in-use'
@@ -715,7 +720,10 @@ async function renderAdmin(v) {
   const newAccount = async (id, empNo, role, groups, note) => {
     // كلمة أول دخول = RER + الرقم الوظيفي (Firebase يحتاج 6 خانات أو أكثر)
     const uid = await createLogin(id, 'RER' + String(empNo).replace(/^RER/i, ''));
-    await saveUser(id, { role, groups, active: true, uid, mustChange: true }, note);
+    // لو له صلاحية محفوظة من قبل (بدون حساب دخول) نبقيها مثل ما هي
+    const old = users.find((u) => u.id === id);
+    if (old) { role = old.role; groups = old.groups || []; }
+    await saveUser(id, { role, groups, active: old ? old.active !== false : true, uid, mustChange: true }, note);
   };
   $('uSave').onclick = async () => {
     const id = $('uEmail').value.trim().toLowerCase(); if (!id.includes('@')) return toast('اكتب الإيميل');
@@ -751,12 +759,29 @@ async function renderAdmin(v) {
     const nEd = todo.filter((r) => leadGroups.has(r.email)).length;
     if (!confirm(`إنشاء ${todo.length} حساب: ${nEd} Supervisor (قادة ومشرفين) و ${todo.length - nEd} Viewer؟${skipped ? `\n(${skipped} لهم حسابات من قبل وما راح يتغيرون)` : ''}`)) { $('uFile').value = ''; return; }
     const done = [], failed = [];
-    for (const r of todo) {
+    // Firebase يسمح بحوالي 100 حساب جديد بالساعة من نفس الجهاز. نمشي واحد واحد، ولو وصلنا الحد ننتظر ونعيد تلقائياً
+    const WAIT_MIN = 10, MAX_WAITS = 8;
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const prog = (msg) => openDialog(`<h3>إنشاء الحسابات</h3><p>${msg}</p><p class="muted">خل الصفحة مفتوحة لين يخلص.</p>`);
+    let waits = 0;
+    for (let i = 0; i < todo.length; i++) {
+      const r = todo[i];
+      prog(`جاري الإنشاء: ${i + 1} من ${todo.length} (انضاف ${done.length})`);
       if (!r.email.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) { failed.push(`${r.email}: مو إيميل @${ALLOWED_EMAIL_DOMAIN}`); continue; }
       if (!/^\d{3,10}$/.test(r.empNo)) { failed.push(`${r.email}: الرقم الوظيفي مو أرقام`); continue; }
       const g = leadGroups.get(r.email);
-      try { await newAccount(r.email, r.empNo, g ? 'editor' : 'viewer', g || [], 'إنشاء حساب من ملف'); done.push(r.email); }
-      catch (e) { failed.push(`${r.email}: ${createErr(e, r.email)}`); }
+      try { await newAccount(r.email, r.empNo, g ? 'editor' : 'viewer', g || [], 'إنشاء حساب من ملف'); done.push(r.email); await sleep(700); }
+      catch (e) {
+        if (e?.code === 'auth/too-many-requests' && waits < MAX_WAITS) {
+          waits++;
+          for (let m = WAIT_MIN; m > 0; m--) {
+            prog(`وصلنا حد Firebase لإنشاء الحسابات (انضاف ${done.length}، باقي ${todo.length - i}). أعيد المحاولة تلقائياً بعد ${m} دقيقة.`);
+            await sleep(60000);
+          }
+          i--; continue;
+        }
+        failed.push(`${r.email}: ${createErr(e, r.email)}`);
+      }
     }
     $('uFile').value = '';
     openDialog(`<h3>إنشاء الحسابات</h3><p>انضاف ${done.length} حساب. أول دخول: الإيميل + RER والرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
