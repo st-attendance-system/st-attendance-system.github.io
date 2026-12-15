@@ -37,7 +37,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const holidaySet = () => new Set(S.calendar.holidays.map((h) => h.date));
 const holidayName = (k) => (S.calendar.holidays.find((h) => h.date === k) || {}).name;
 // الأدوار: viewer اطلاع، editor مشرف (أقسامه)، head رئيس قسم (أقسامه)، manager حساب الإدارة (كل الأقسام)، admin أدمن
-const ROLE_AR = { admin: 'أدمن', manager: 'حساب الإدارة', head: 'رئيس قسم', editor: 'مشرف (تعديل الحالات)', viewer: 'اطلاع' };
+const ROLE_AR = { admin: 'Admin', manager: 'Management', head: 'Section Head', editor: 'Supervisor', viewer: 'Viewer' };
 const role = () => S.user?.role;
 const isAdmin = () => role() === 'admin';
 const seesAll = () => ['admin', 'manager'].includes(role());
@@ -657,11 +657,11 @@ async function renderAdmin(v) {
   const secs = sectionKeys();
   v.innerHTML = `<div class="cols">
    <div class="card"><h3>الصلاحيات</h3>
-    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (للحساب الجديد فقط)" autocomplete="off"><select id="uRole"><option value="viewer">اطلاع (قسمه بس)</option><option value="editor">مشرف (تعديل قسمه)</option><option value="head">رئيس قسم (أقسامه)</option><option value="manager">حساب الإدارة (كل الأقسام)</option><option value="admin">أدمن</option></select></div>
+    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (للحساب الجديد فقط)" autocomplete="off"><select id="uRole"><option value="viewer">Viewer</option><option value="editor">Supervisor</option><option value="head">Section Head</option><option value="manager">Management</option><option value="admin">Admin</option></select></div>
     <div class="bar">${secs.map((s) => `<label><input type="checkbox" class="uGrp" value="${esc(s)}"> ${esc(s)}</label>`).join(' ')}</div>
     <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
     <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
-    <p class="muted">المشرف ورئيس القسم يشوفون ويعدلون الأقسام اللي تأشر عليها بس. حساب الإدارة والأدمن يشوفون ويعدلون الكل. الاطلاع يشوف قسمه في قائمة الموظفين بس. من الملف: القادة والمشرفين في القائمة ياخذون "مشرف" على أقسامهم، والباقي "اطلاع". كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
+    <p class="muted">Supervisor و Section Head يشوفون ويعدلون الأقسام اللي تأشر عليها بس. Management و Admin يشوفون ويعدلون الكل. Viewer يشوف قسمه في قائمة الموظفين بس. من الملف: القادة والمشرفين في القائمة ياخذون Supervisor على أقسامهم، والباقي Viewer. كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
     <table class="list"><thead><tr><th>الإيميل</th><th>النوع</th><th>الأقسام</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td>${esc(u.id)}${u.uid ? '' : ' <span class="muted">(بدون حساب دخول)</span>'}</td><td>${esc(ROLE_AR[u.role] || u.role)}</td><td>${esc((u.groups || []).join('، '))}</td><td>${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`} <button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`).join('')}</tbody></table>
    </div>
@@ -749,7 +749,7 @@ async function renderAdmin(v) {
     const skipped = rows.length - todo.length;
     if (!todo.length) { $('uFile').value = ''; return toast('كل اللي في الملف لهم حسابات من قبل'); }
     const nEd = todo.filter((r) => leadGroups.has(r.email)).length;
-    if (!confirm(`إنشاء ${todo.length} حساب: ${nEd} تعديل حالات (قادة ومشرفين) و ${todo.length - nEd} اطلاع؟${skipped ? `\n(${skipped} لهم حسابات من قبل وما راح يتغيرون)` : ''}`)) { $('uFile').value = ''; return; }
+    if (!confirm(`إنشاء ${todo.length} حساب: ${nEd} Supervisor (قادة ومشرفين) و ${todo.length - nEd} Viewer؟${skipped ? `\n(${skipped} لهم حسابات من قبل وما راح يتغيرون)` : ''}`)) { $('uFile').value = ''; return; }
     const done = [], failed = [];
     for (const r of todo) {
       if (!r.email.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) { failed.push(`${r.email}: مو إيميل @${ALLOWED_EMAIL_DOMAIN}`); continue; }
