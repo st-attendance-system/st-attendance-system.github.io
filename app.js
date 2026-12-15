@@ -657,7 +657,7 @@ async function renderAdmin(v) {
   const secs = sectionKeys();
   v.innerHTML = `<div class="cols">
    <div class="card"><h3>الصلاحيات</h3>
-    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (للحساب الجديد فقط)" autocomplete="off"><select id="uRole"><option value="viewer">Viewer</option><option value="editor">Supervisor</option><option value="head">Section Head</option><option value="manager">Management</option><option value="admin">Admin</option></select></div>
+    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (اختياري: لإنشاء حساب دخول بس)" autocomplete="off"><select id="uRole"><option value="viewer">Viewer</option><option value="editor">Supervisor</option><option value="head">Section Head</option><option value="manager">Management</option><option value="admin">Admin</option></select></div>
     <div class="bar">${secs.map((s) => `<label><input type="checkbox" class="uGrp" value="${esc(s)}"> ${esc(s)}</label>`).join(' ')}</div>
     <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
     <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
@@ -717,12 +717,12 @@ async function renderAdmin(v) {
   const createErr = (e, email) => e?.code === 'auth/email-already-in-use'
     ? `${email} له حساب دخول من قبل. لو تبي تعطيه كلمة مرور جديدة: احذفه من Firebase ← Authentication ← Users، وبعدين احفظه هنا مع كلمة مرور.`
     : e?.code === 'auth/weak-password' ? 'كلمة المرور لازم 8 خانات أو أكثر' : friendlyError(e);
-  const newAccount = async (id, empNo, role, groups, note) => {
+  const newAccount = async (id, empNo, role, groups, note, keepOld = false) => {
     // كلمة أول دخول = RER + الرقم الوظيفي (Firebase يحتاج 6 خانات أو أكثر)
     const uid = await createLogin(id, 'RER' + String(empNo).replace(/^RER/i, ''));
     // لو له صلاحية محفوظة من قبل (بدون حساب دخول) نبقيها مثل ما هي
     const old = users.find((u) => u.id === id);
-    if (old) { role = old.role; groups = old.groups || []; }
+    if (old && keepOld) { role = old.role; groups = old.groups || []; }
     await saveUser(id, { role, groups, active: old ? old.active !== false : true, uid, mustChange: true }, note);
   };
   $('uSave').onclick = async () => {
@@ -730,17 +730,20 @@ async function renderAdmin(v) {
     const groups = [...v.querySelectorAll('.uGrp:checked')].map((c) => c.value);
     if (['editor', 'head'].includes($('uRole').value) && !groups.length) return toast('اختر الأقسام اللي يشرف عليها');
     if (!id.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) return toast(`الإيميل لازم يكون @${ALLOWED_EMAIL_DOMAIN}`);
-    const old = users.find((u) => u.id === id), empNo = $('uPw').value.trim();
-    if (!old?.uid && !empNo) return toast('حساب جديد: اكتب الرقم الوظيفي');
+    const old = users.find((u) => u.id === id);
+    // الرقم الوظيفي يحتاجه إنشاء حساب الدخول بس. اللي له حساب يكفي إيميله
+    const empNo = old?.uid ? '' : $('uPw').value.trim();
     if (empNo && !/^\d{3,10}$/.test(empNo)) return toast('الرقم الوظيفي لازم يكون أرقام بس');
     try {
       if (empNo) await newAccount(id, empNo, $('uRole').value, groups, 'حفظ صلاحية + حساب دخول');
-      else await saveUser(id, { role: $('uRole').value, groups, active: true, uid: old.uid, mustChange: !!old.mustChange }, 'حفظ صلاحية');
-      $('uPw').value = ''; toast(empNo ? 'انحفظ. أول دخول: إيميله + RER ورقمه الوظيفي، والصفحة تطلب منه يغيرها.' : 'انحفظ', 6000); reb();
+      else await saveUser(id, { role: $('uRole').value, groups, active: old ? old.active !== false : true, uid: old?.uid || '', mustChange: old ? !!old.mustChange : true }, 'حفظ صلاحية');
+      $('uPw').value = '';
+      toast(empNo ? 'انحفظ. أول دخول: إيميله + RER ورقمه الوظيفي، والصفحة تطلب منه يغيرها.'
+        : old?.uid ? 'انحفظت الصلاحية' : 'انحفظت الصلاحية. حساب الدخول ينشأ لما تستورد ملف الحسابات أو تكتب رقمه هنا.', 7000); reb();
     } catch (e) { toast(createErr(e, id), 9000); }
   };
   v.querySelectorAll('[data-uedit]').forEach((b) => (b.onclick = () => {
-    const u = users.find((x) => x.id === b.dataset.uedit); $('uEmail').value = u.id; $('uRole').value = u.role;
+    const u = users.find((x) => x.id === b.dataset.uedit); $('uEmail').value = u.id; $('uRole').value = u.role; $('uPw').value = '';
     v.querySelectorAll('.uGrp').forEach((c) => (c.checked = (u.groups || []).includes(c.value)));
   }));
   v.querySelectorAll('[data-uoff],[data-uon]').forEach((b) => (b.onclick = async () => {
@@ -770,7 +773,7 @@ async function renderAdmin(v) {
       if (!r.email.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) { failed.push(`${r.email}: مو إيميل @${ALLOWED_EMAIL_DOMAIN}`); continue; }
       if (!/^\d{3,10}$/.test(r.empNo)) { failed.push(`${r.email}: الرقم الوظيفي مو أرقام`); continue; }
       const g = leadGroups.get(r.email);
-      try { await newAccount(r.email, r.empNo, g ? 'editor' : 'viewer', g || [], 'إنشاء حساب من ملف'); done.push(r.email); await sleep(700); }
+      try { await newAccount(r.email, r.empNo, g ? 'editor' : 'viewer', g || [], 'إنشاء حساب من ملف', true); done.push(r.email); await sleep(700); }
       catch (e) {
         if (e?.code === 'auth/too-many-requests' && waits < MAX_WAITS) {
           waits++;
