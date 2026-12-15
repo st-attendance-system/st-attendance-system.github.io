@@ -34,6 +34,13 @@ button:disabled { opacity: .5; cursor: default; }
 .bar .sp { flex: 1; }
 .legend { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
 .legend span { padding: 2px 8px; border-radius: 10px; }
+.legend button.lg { padding: 3px 10px; border-radius: 12px; border: 2px solid transparent; font: inherit; font-size: 12px; cursor: pointer; opacity: .85; }
+.legend button.lg:hover { opacity: 1; }
+.legend button.lg.on { opacity: 1; border-color: #0f2f45; box-shadow: 0 0 0 2px #fff inset; font-weight: 700; }
+.legend button.lg.on::before { content: '✓ '; }
+.legend button.lgclear { padding: 3px 10px; border-radius: 12px; border: 1px solid #c8d3dc; background: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+table.grid td.cell.dim { opacity: .25; }
+table.grid td.cell.hit { outline: 2px solid #0f2f45; outline-offset: -2px; font-weight: 700; }
 
 /* شبكة الشهر */
 .gridwrap { overflow: auto; max-height: calc(100vh - 140px); border-radius: 6px; border: 1px solid var(--line); background: #fff; }

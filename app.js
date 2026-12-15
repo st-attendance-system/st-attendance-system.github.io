@@ -314,9 +314,18 @@ function sectionOptions(withAll = true) {
   return (withAll ? `<option value="">كل الأقسام</option>` : '') +
     sectionKeys().map((k) => `<option value="${esc(k)}" ${k === S.section ? 'selected' : ''}>${esc(k)}</option>`).join('');
 }
+function stFilter() { return S.stFilter || (S.stFilter = new Set()); }
+// هل الحالة الفعلية تطابق الفلتر؟ (AUTO = اللي تحوّلت Unexcused تلقائياً)
+function effHits(eff) {
+  const f = stFilter(); if (!f.size || !eff) return false;
+  return f.has(eff.status) || (eff.auto && f.has('AUTO'));
+}
 function legend() {
-  return `<div class="legend">${STATUSES.filter((s) => !offStatuses().includes(s.key)).map((s) => `<span style="background:${s.color};color:${s.fg}">${s.key} – ${s.ar}</span>`).join('')}
-    <span style="box-shadow:inset 0 0 0 2px #dc2626">تحوّلت Unexcused تلقائياً</span></div>`;
+  const f = stFilter();
+  const chips = STATUSES.filter((s) => !offStatuses().includes(s.key)).map((s) => `<button type="button" class="lg${f.has(s.key) ? ' on' : ''}" data-st="${esc(s.key)}" style="background:${s.color};color:${s.fg}" title="اضغط لعرض اللي عندهم ${esc(s.key)} بس">${s.key} – ${s.ar}</button>`).join('');
+  return `<div class="legend">${chips}
+    <button type="button" class="lg${f.has('AUTO') ? ' on' : ''}" data-st="AUTO" style="box-shadow:inset 0 0 0 2px #dc2626" title="اضغط لعرض اللي تحوّلت حالتهم تلقائياً بس">تحوّلت Unexcused تلقائياً</button>
+    ${f.size ? '<button type="button" class="lgclear" id="lgClear">إلغاء الفلتر ✕</button>' : ''}</div>`;
 }
 function empsOf(sheet) {
   return [...S.employees.values()].filter((e) => e.sheet === sheet && e.active !== false).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -381,6 +390,7 @@ function cellHtml(e, k) {
     if (eff.dflt) cls += ' dflt';
   } else if (hol) { cls += ' hol'; txt = 'عطلة'; title += ' – ' + hol; }
   else if (wk) { cls += ' wk'; txt = ''; }
+  if (stFilter().size) cls += effHits(eff) ? ' hit' : ' dim';
   return `<td class="${cls}" style="${style}" title="${esc(title)}" data-emp="${esc(e.email)}" data-date="${k}">${esc(txt)}</td>`;
 }
 
@@ -394,10 +404,14 @@ function renderMonth(v) {
   const head = cols.map((c) => c.shift ? `<th class="shift">الشفت<br>${esc(c.shift.name)}</th>`
     : `<th class="${holidayName(c.date) ? 'hol' : isWeekend(c.date) ? 'wk' : ''}">${DAY_EN[dayOfWeek(c.date)]}<br>${+c.date.slice(8)}</th>`).join('');
   const balHead = `<th class="balh" title="رصيد إجازات ${esc(String(S.leave.year || LEAVE_YEAR))}: المتبقي (والمحجوز بانتظار الإثبات)">الرصيد</th>`;
-  let body = '';
+  let body = '', shown = 0;
+  const fOn = stFilter().size > 0;
   for (const sh of sheets) {
+    const list = fOn ? empsOf(sh).filter((e) => dates.some((k) => effHits(effOf(e, k)))) : empsOf(sh);
+    if (fOn && !list.length) continue;
+    shown += list.length;
     body += sectionHeaderHtml(sh, cols.length + 3);
-    for (const e of empsOf(sh)) {
+    for (const e of list) {
       body += `<tr class="${rowCls(e)}"><td class="name">${esc(e.nameAr)}</td><td class="jrole">${esc(jobRole(e))}</td>`;
       if (showsBalance(e)) { const b = balanceOf(e); body += `<td class="${balanceCls(b)}" data-bal="${esc(e.email)}">${esc(balanceText(b))}</td>`; } else body += '<td class="bal none"></td>';
       for (const c of cols) {
@@ -409,7 +423,10 @@ function renderMonth(v) {
   }
   v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
     <span class="sp"></span>${legend()}</div>
-    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th><th class="jrole">Role</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th><th class="jrole">Role</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>
+    ${fOn && !shown ? '<p class="muted" style="padding:12px">ما فيه أحد عنده الحالة المختارة في هذا الشهر.</p>' : ''}`;
+  v.querySelectorAll('.legend .lg').forEach((b) => (b.onclick = () => { const f = stFilter(), k = b.dataset.st; f.has(k) ? f.delete(k) : f.add(k); render(); }));
+  if ($('lgClear')) $('lgClear').onclick = () => { stFilter().clear(); render(); };
   $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeMonth(); };
   $('sSel').onchange = (ev) => { S.section = ev.target.value; render(); };
   v.querySelectorAll('td.cell.can').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date)));
