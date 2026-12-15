@@ -128,3 +128,7 @@ td.ltr { direction: ltr; text-align: right; }
 .pill.warn { background: #fef3c7; color: #92400e; }
 .pill.off { background: #e5e7eb; color: #4b5563; }
 .pill:not(.ok):not(.warn):not(.off) { background: #e0e7ff; color: #3730a3; }
+button.ico { border: 0; background: none; padding: 0 4px; cursor: pointer; color: var(--muted); font-size: 13px; }
+button.ico:hover { color: var(--navy); }
+.top .dept { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: #BC9975; }
+@media (max-width: 700px) { .top .dept { font-size: 15px; } }

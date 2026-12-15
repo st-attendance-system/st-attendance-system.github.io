@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215i';
+} from './lib.js?v=1215j';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -121,7 +121,7 @@ onAuthStateChanged(auth, async (u) => {
   if (!ud?.exists() || !ud.data().active || ud.data().uid !== u.uid) { $('noaccessEmail').textContent = S.me; $('noaccess').hidden = false; return; }
   S.user = ud.data();
   if (S.user.mustChange) { forceChange(); return; }
-  $('whoName').textContent = `${S.me} · ${ROLE_AR[S.user.role] || S.user.role}`;
+  $('whoName').textContent = `${S.user.name || S.employees.get(S.me)?.nameAr || S.me} · ${ROLE_AR[S.user.role] || S.user.role}`;
   document.querySelectorAll('#tabs [data-need]').forEach((b) => {
     b.hidden = b.dataset.need === 'admin' ? !isAdmin() : b.dataset.need === 'all' ? !seesAll() : role() === 'viewer';
   });
@@ -812,12 +812,16 @@ async function renderLog(v) {
     const q = seesAll() ? query(collection(db, 'logs'), orderBy('at', 'desc'), limit(300))
       : query(collection(db, 'logs'), where('group', 'in', (S.user.groups || []).slice(0, 10)), orderBy('at', 'desc'), limit(300));
     const snap = await getDocs(q);
+    // الأدمن يقرأ الحسابات، فنطلع اسم اللي عدّل بدل إيميله
+    const accNames = new Map();
+    if (isAdmin()) { try { (await getDocs(collection(db, 'users'))).docs.forEach((d) => d.data().name && accNames.set(d.id, d.data().name)); } catch { /* نكمل بالإيميل */ } }
+    const byName = (em) => accNames.get(em) || S.employees.get(em)?.nameAr || (em === S.me && S.user?.name) || em;
     const one = (o) => o == null ? 'Active (الأصل)' : typeof o !== 'object' ? String(o) : o.toDate ? o.toDate().toISOString().slice(0, 16) : Object.entries(o).map(([a, b]) => `${a}: ${one(b)}`).join(' · ');
     const nameOf = (key) => { const [em, d] = key.split('|'); return `${S.employees.get(em)?.nameAr || em} ${d || ''}`; };
     // يرجع HTML جاهز (كل نص منظّف)
     const fmt = (o, keys) => keys?.length ? keys.map((k) => esc(`${nameOf(k)}: ${one(o?.[k] ?? null)}`)).join('<br>') : o ? esc(one(o)) : '—';
     v.innerHTML = `<p class="muted">آخر 300 تغيير. السجل ما يتعدل ولا ينحذف.</p><table class="list"><thead><tr><th>الوقت</th><th>بواسطة</th><th>النوع</th><th>الموظف</th><th>اليوم</th><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead><tbody>
-      ${snap.docs.map((d) => { const l = d.data(); return `<tr><td>${l.at?.toDate().toLocaleString('ar-SA-u-ca-gregory') || ''}</td><td>${esc(l.by)}</td><td>${esc(l.kind)}</td>
+      ${snap.docs.map((d) => { const l = d.data(); return `<tr><td>${l.at?.toDate().toLocaleString('ar-SA-u-ca-gregory') || ''}</td><td title="${esc(l.by)}">${esc(byName(l.by))}</td><td>${esc(l.kind)}</td>
         <td>${esc(S.employees.get(l.empId)?.nameAr || l.empId || l.path)}</td><td>${esc(l.date)}</td><td>${fmt(l.before, l.keys)}</td><td>${fmt(l.after, l.keys)}</td><td>${esc(l.note)}</td></tr>`; }).join('')}</tbody></table>`;
   } catch (e) { v.innerHTML = `<p class="err">${esc(friendlyError(e))}</p>`; }
 }
@@ -830,9 +834,9 @@ async function renderAdmin(v) {
   const secs = sectionKeys();
   const sub = S.adminSub || 'set';
   const accRow = (u) => {
-    const nm = S.employees.get(u.id)?.nameAr || '';
+    const nm = u.name || S.employees.get(u.id)?.nameAr || '';
     const st = !u.active ? '<span class="pill off">موقوف</span>' : !u.uid ? '<span class="pill">بدون حساب دخول</span>' : u.mustChange ? '<span class="pill warn">ما غيّر كلمة المرور</span>' : '<span class="pill ok">نشط</span>';
-    return `<tr data-acc="${esc([nm, u.id, ROLE_AR[u.role] || u.role, (u.groups || []).join(' ')].join(' ').toLowerCase())}" data-arole="${esc(u.role || '')}"><td>${esc(nm || '—')}</td><td class="ltr">${esc(u.id)}</td><td>${esc(ROLE_AR[u.role] || u.role)}</td><td>${esc((u.groups || []).join('، ') || '—')}</td><td>${st}</td>
+    return `<tr data-acc="${esc([nm, u.id, ROLE_AR[u.role] || u.role, (u.groups || []).join(' ')].join(' ').toLowerCase())}" data-arole="${esc(u.role || '')}"><td>${nm ? esc(nm) : '<span class="muted">—</span>'} <button class="ico" data-uname="${esc(u.id)}" title="تعديل اسم الحساب">✎</button></td><td class="ltr">${esc(u.id)}</td><td>${esc(ROLE_AR[u.role] || u.role)}</td><td>${esc((u.groups || []).join('، ') || '—')}</td><td>${st}</td>
       <td class="acts">${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`}<button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`;
   };
   const roleCount = (r) => users.filter((u) => u.role === r).length;
@@ -840,7 +844,7 @@ async function renderAdmin(v) {
   <div data-apane="acc" ${sub === 'acc' ? '' : 'hidden'}><div class="card"><h3>الحسابات</h3>
     <div class="bar"><input id="accQ" placeholder="ابحث بالاسم أو الإيميل أو القسم"><select id="accRole"><option value="">كل الأنواع</option>${Object.keys(ROLE_AR).map((r) => `<option value="${esc(r)}">${esc(ROLE_AR[r])} (${roleCount(r)})</option>`).join('')}</select><span class="muted" id="accN"></span></div>
     <div class="tblwrap"><table class="list acc"><thead><tr><th>الاسم</th><th>الإيميل</th><th>النوع</th><th>الأقسام</th><th>الحالة</th><th></th></tr></thead><tbody>
-    ${[...users].sort((x, y) => (S.employees.get(x.id)?.nameAr || x.id).localeCompare(S.employees.get(y.id)?.nameAr || y.id, 'ar')).map(accRow).join('')}</tbody></table></div>
+    ${[...users].sort((x, y) => (x.name || S.employees.get(x.id)?.nameAr || x.id).localeCompare(y.name || S.employees.get(y.id)?.nameAr || y.id, 'ar')).map(accRow).join('')}</tbody></table></div>
   </div>
    <div class="card"><h3>الموظفين</h3>
     <div class="bar"><input id="eAr" placeholder="الاسم"><input id="eEn" placeholder="Name"><input id="eEmail" type="email" placeholder="الإيميل"></div>
@@ -854,7 +858,7 @@ async function renderAdmin(v) {
   </div>
   <div data-apane="set" ${sub === 'set' ? '' : 'hidden'}><div class="cols">
    <div class="card"><h3>الصلاحيات</h3>
-    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (اختياري: لإنشاء حساب دخول بس)" autocomplete="off"><select id="uRole"><option value="viewer">Viewer</option><option value="editor">Supervisor</option><option value="head">Section Head</option><option value="manager">Management</option><option value="admin">Admin</option></select></div>
+    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uName" maxlength="80" placeholder="الاسم (اختياري)"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (اختياري: لإنشاء حساب دخول بس)" autocomplete="off"><select id="uRole"><option value="viewer">Viewer</option><option value="editor">Supervisor</option><option value="head">Section Head</option><option value="manager">Management</option><option value="admin">Admin</option></select></div>
     <div class="bar">${secs.map((s) => `<label><input type="checkbox" class="uGrp" value="${esc(s)}"> ${esc(s)}</label>`).join(' ')}</div>
     <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
     <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
@@ -920,8 +924,10 @@ async function renderAdmin(v) {
   }));
 
   const saveUser = async (id, data, note) => {
+    const prev = users.find((u) => u.id === id);
+    data = { ...data, name: data.name !== undefined ? data.name : (prev?.name || '') };
     const batch = writeBatch(db);
-    const lastLogId = addLog(batch, { kind: 'user', path: `users/${id}`, before: users.find((u) => u.id === id) ? { role: users.find((u) => u.id === id).role, groups: (users.find((u) => u.id === id).groups || []).join(','), active: users.find((u) => u.id === id).active } : null, after: { role: data.role, groups: data.groups.join(','), active: data.active }, note });
+    const lastLogId = addLog(batch, { kind: 'user', path: `users/${id}`, before: users.find((u) => u.id === id) ? { role: users.find((u) => u.id === id).role, groups: (users.find((u) => u.id === id).groups || []).join(','), active: users.find((u) => u.id === id).active, name: users.find((u) => u.id === id).name || '' } : null, after: { role: data.role, groups: data.groups.join(','), active: data.active, name: data.name }, note });
     batch.set(doc(db, 'users', id), { ...data, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
     await batch.commit();
   };
@@ -946,7 +952,7 @@ async function renderAdmin(v) {
     // لو له صلاحية محفوظة من قبل (بدون حساب دخول) نبقيها مثل ما هي
     const old = users.find((u) => u.id === id);
     if (old && keepOld) { role = old.role; groups = old.groups || []; }
-    await saveUser(id, { role, groups, active: old ? old.active !== false : true, uid, mustChange: true }, note);
+    await saveUser(id, { role, groups, active: old ? old.active !== false : true, uid, mustChange: true, ...(id === $('uEmail').value.trim().toLowerCase() && $('uName').value.trim() ? { name: $('uName').value.trim() } : {}) }, note);
   };
   $('uSave').onclick = async () => {
     const id = $('uEmail').value.trim().toLowerCase(); if (!id.includes('@')) return toast('اكتب الإيميل');
@@ -959,14 +965,22 @@ async function renderAdmin(v) {
     if (empNo && !/^\d{3,10}$/.test(empNo)) return toast('الرقم الوظيفي لازم يكون أرقام بس');
     try {
       if (empNo) await newAccount(id, empNo, $('uRole').value, groups, 'حفظ صلاحية + حساب دخول');
-      else await saveUser(id, { role: $('uRole').value, groups, active: old ? old.active !== false : true, uid: old?.uid || '', mustChange: old ? !!old.mustChange : true }, 'حفظ صلاحية');
+      else await saveUser(id, { role: $('uRole').value, groups, active: old ? old.active !== false : true, uid: old?.uid || '', mustChange: old ? !!old.mustChange : true, ...($('uName').value.trim() ? { name: $('uName').value.trim() } : {}) }, 'حفظ صلاحية');
       $('uPw').value = '';
       toast(empNo ? 'انحفظ. أول دخول: إيميله + RER ورقمه الوظيفي، والصفحة تطلب منه يغيرها.'
         : old?.uid ? 'انحفظت الصلاحية' : 'انحفظت الصلاحية. حساب الدخول ينشأ لما تستورد ملف الحسابات أو تكتب رقمه هنا.', 7000); reb();
     } catch (e) { toast(createErr(e, id), 9000); }
   };
+  v.querySelectorAll('[data-uname]').forEach((b) => (b.onclick = async () => {
+    const u = users.find((x) => x.id === b.dataset.uname);
+    const nm = prompt(`اسم الحساب ${u.id}:`, u.name || S.employees.get(u.id)?.nameAr || '');
+    if (nm == null) return;
+    const name = nm.trim().slice(0, 80);
+    if (name === (u.name || '')) return;
+    try { await saveUser(u.id, { role: u.role, groups: u.groups || [], active: u.active !== false, uid: u.uid || '', mustChange: !!u.mustChange, name }, 'تعديل اسم الحساب'); S.adminSub = 'acc'; toast('انحفظ الاسم'); reb(); } catch (e) { toast(friendlyError(e)); }
+  }));
   v.querySelectorAll('[data-uedit]').forEach((b) => (b.onclick = () => {
-    const u = users.find((x) => x.id === b.dataset.uedit); $('uEmail').value = u.id; $('uRole').value = u.role; $('uPw').value = '';
+    const u = users.find((x) => x.id === b.dataset.uedit); $('uEmail').value = u.id; $('uName').value = u.name || ''; $('uRole').value = u.role; $('uPw').value = '';
     v.querySelectorAll('.uGrp').forEach((c) => (c.checked = (u.groups || []).includes(c.value)));
     showSub('set'); $('uEmail').scrollIntoView({ block: 'center' }); $('uEmail').focus();
   }));
