@@ -169,3 +169,86 @@ table.list.evs td.acts button { margin: 0 2px; white-space: nowrap; }
 table.list.rep td.num { text-align: center; }
 table.list.rep tr.rsec td { background: #eef2f7; }
 table.list.rep tr.rteam td:first-child { padding-inline-start: 22px; color: #475569; }
+/* الجوال (آيفون وأندرويد) والشاشات القابلة للطي */
+html { -webkit-text-size-adjust: 100%; }
+body { overflow-x: hidden; }
+nav { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+nav::-webkit-scrollbar { display: none; }
+.cols { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+.gridwrap { -webkit-overflow-scrolling: touch; }
+@media (max-width: 700px) {
+  body { font-size: 13px; }
+  .top { padding: 10px 0 12px; }
+  .top h1 { font-size: 22px; margin: 6px 0 0; }
+  .top .dept { font-size: 13px; margin: 0 0 2px; }
+  .top .sub { font-size: 12px; }
+  #rerText { font-size: 24px; }
+  .brand img { width: 84px; }
+  .headrow { flex-wrap: wrap; gap: 8px; }
+  .who { flex-wrap: wrap; justify-content: flex-end; gap: 6px; font-size: 12px; }
+  .who button { padding: 4px 10px; font-size: 12px; }
+  nav button { padding: 10px 10px 8px; font-size: 14px; }
+  main { padding-top: 12px; }
+  .card { padding: 12px; }
+  .narrow { margin: 20px auto; }
+  /* 16px عشان الآيفون ما يكبّر الصفحة لما تضغط على خانة */
+  input, select, textarea { font-size: 16px; max-width: 100%; }
+  .bar { gap: 6px; }
+  .bar > select, .bar > input:not([type=checkbox]):not([type=radio]):not([type=file]) { flex: 1 1 150px; min-width: 0; }
+  .bar > .muted { flex-basis: 100%; }
+  .bar .sp { display: none; }
+  .bar > label { max-width: 100%; }
+  input[type=file] { width: 100%; font-size: 14px; }
+  .gridwrap { max-height: calc(100vh - 110px); max-height: calc(100dvh - 110px); }
+  table.grid { font-size: 11px; }
+  table.grid .name { min-width: 108px; max-width: 130px; white-space: normal; line-height: 1.25; }
+  table.grid td.cell { min-width: 40px; }
+  tr.sec th { white-space: normal; }
+  tr.sec .lead { display: block; margin: 2px 0 0; font-size: 12px; }
+  /* الجداول العريضة تنسحب يمين ويسار بدل ما تخرب الصفحة */
+  #view table.list { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  #view .tblwrap table.list { display: table; }
+  table.list th, table.list td { padding: 5px; }
+  table.list th { position: static; }
+  .stats { gap: 8px; }
+  .stats div { flex: 1 1 calc(50% - 8px); padding: 6px 10px; }
+  .stats b { font-size: 20px; }
+  .subtabs { overflow-x: auto; scrollbar-width: none; }
+  .subtabs button { white-space: nowrap; padding: 8px 10px; }
+  .reqbanner { flex-wrap: wrap; }
+  /* التنبيهات الطويلة تنسحب داخلها عشان الجدول يبان */
+  .ppalert ul, .covwarn ul { max-height: 28vh; overflow-y: auto; }
+  .legend { font-size: 11px; }
+  /* النوافذ تطلع من تحت مثل تطبيقات الجوال */
+  dialog { width: 100vw; max-width: 100vw; max-height: 92vh; max-height: 92dvh; margin: auto 0 0; border-radius: 14px 14px 0 0; }
+  dialog form { padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); }
+  dialog .row { flex-wrap: wrap; }
+  dialog .row > * { flex: 1 1 140px; }
+  #toast { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); max-width: none; }
+}
+/* شاشة الفولد المطوية والجوالات الصغيرة */
+@media (max-width: 380px) {
+  nav button { padding: 9px 8px 7px; font-size: 13px; }
+  table.grid .name { min-width: 96px; max-width: 112px; }
+  table.grid td.cell { min-width: 36px; }
+}
+/* الجوال بالعرض: الهيدر أصغر عشان يبقى مكان للجدول */
+@media (max-height: 500px) and (orientation: landscape) {
+  .top { padding: 6px 0; }
+  .top h1, .top .dept, .top .sub { display: none; }
+  .gridwrap { max-height: calc(100vh - 70px); max-height: calc(100dvh - 70px); }
+}
+/* اللمس: لا تثبت إطار المرور على الخانة بعد الضغط */
+@media (hover: none) {
+  table.grid td.cell.can:hover, .grid td.cell.asg:hover { outline: none; }
+}
+/* الشاشتين (Surface Duo والفولد بوضع الشاشتين جنب بعض): النوافذ والدخول بشاشة وحدة بعيد عن المفصل */
+@media (horizontal-viewport-segments: 2) {
+  dialog { margin: auto; left: env(viewport-segment-left 1 0); right: 0; width: min(480px, calc(env(viewport-segment-width 1 0) - 24px)); border-radius: 10px; }
+  .narrow { margin-left: auto; margin-right: max(12px, calc((env(viewport-segment-width 1 0) - 420px) / 2)); }
+}
+/* الفليب نص مفتوح (وضع الطاولة): النوافذ بالنص الفوقي */
+@media (vertical-viewport-segments: 2) {
+  dialog { margin: 8px auto auto; top: 0; bottom: auto; max-height: calc(env(viewport-segment-height 0 0) - 16px); border-radius: 10px; }
+  .gridwrap { max-height: calc(env(viewport-segment-height 0 0) - 60px); }
+}

@@ -15,7 +15,7 @@ import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
   eventsToHolidays, assignWindows, eventAt, holidaysToEvents, validateEvents, shiftEvent,
-} from './lib.js?v=1215r';
+} from './lib.js?v=1215s';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -338,6 +338,7 @@ function stopView() { if (S.viewUnsub) { S.viewUnsub(); S.viewUnsub = null; } }
 function setView(v) {
   S.view = v; stopView(); $('view').dataset.built = ''; delete $('view').dataset.hist; reqBadge();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  document.querySelector('#tabs button.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); // بالجوال: التبويب المختار يبان
   if (v === 'month') subscribeMonth();
   else if (v === 'day') subscribeRange(S.day, S.day);
   else if (v === 'dist') { loadDist(); return; }
