@@ -8,6 +8,7 @@ body { margin: 0; font-family: Cairo, system-ui, sans-serif; background: var(--b
 .top .wrap { position: relative; }
 .headrow { display: flex; align-items: center; gap: 16px; }
 .brand img { display: block; height: auto; }
+#rerText { font-size: 34px; font-weight: 800; letter-spacing: 1px; }
 .who { margin-inline-start: auto; display: flex; align-items: center; gap: 10px; font-size: 13px; color: #dbe4ee; }
 .who button { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45); }
 .who button:hover { background: rgba(255,255,255,.1); }

@@ -91,6 +91,17 @@ $('changePw').onclick = () => {
   };
 };
 $('signOut').onclick = () => signOut(auth);
+// شعار RER: نفس الشعار المستخدم في صفحة التقارير، ونحفظه في المتصفح بعد أول تحميل
+(async () => {
+  const show = (src) => { const i = $('rerLogo'); i.onload = () => { i.hidden = false; $('rerText').hidden = true; }; i.src = src; };
+  try {
+    const cached = localStorage.getItem('rerLogo');
+    if (cached) return show(cached);
+    const html = await fetch('https://st-performance-reports.github.io/', { cache: 'no-store' }).then((r) => r.text());
+    const src = new DOMParser().parseFromString(html, 'text/html').querySelector('header .brand img')?.getAttribute('src') || '';
+    if (src.startsWith('data:image/')) { localStorage.setItem('rerLogo', src); show(src); }
+  } catch (e) { /* يبقى النص RER */ }
+})();
 // سطر التاريخ تحت العنوان (ميلادي · هجري) مثل صفحة التقارير
 try {
   const now = new Date();
