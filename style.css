@@ -203,6 +203,8 @@ nav::-webkit-scrollbar { display: none; }
   table.grid { font-size: 11px; }
   table.grid .name { min-width: 108px; max-width: 130px; white-space: normal; line-height: 1.25; }
   table.grid td.cell { min-width: 40px; }
+  /* طلب عاصم: عمودي Role والرصيد يختفون بالجوال بس عشان تبان أيام أكثر */
+  table.grid th.jrole, table.grid td.jrole, table.grid th.balh, table.grid td.bal { display: none; }
   tr.sec th { white-space: normal; }
   tr.sec .lead { display: block; margin: 2px 0 0; font-size: 12px; }
   /* الجداول العريضة تنسحب يمين ويسار بدل ما تخرب الصفحة */
