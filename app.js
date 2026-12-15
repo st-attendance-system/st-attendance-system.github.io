@@ -377,19 +377,20 @@ function cellHtml(e, k) {
 }
 
 // ---------------- شاشة الشهر ----------------
+const DAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function renderMonth(v) {
   const dates = monthDates(S.month), periods = S.calendar.periods;
   const sheets = S.section ? [S.section] : sectionKeys();
   // عمود الشفت قبل أول يوم بالشهر وقبل بداية كل فترة جديدة (نفس الملف)
   const cols = []; dates.forEach((k, i) => { const p = periodFor(k, periods); if (p && (i === 0 || p.from === k)) cols.push({ shift: p }); cols.push({ date: k }); });
   const head = cols.map((c) => c.shift ? `<th class="shift">الشفت<br>${esc(c.shift.name)}</th>`
-    : `<th class="${holidayName(c.date) ? 'hol' : isWeekend(c.date) ? 'wk' : ''}">${DAY_AR[dayOfWeek(c.date)].slice(0, 3)}<br>${+c.date.slice(8)}</th>`).join('');
+    : `<th class="${holidayName(c.date) ? 'hol' : isWeekend(c.date) ? 'wk' : ''}">${DAY_EN[dayOfWeek(c.date)]}<br>${+c.date.slice(8)}</th>`).join('');
   const balHead = `<th class="balh" title="رصيد إجازات ${esc(String(S.leave.year || LEAVE_YEAR))}: المتبقي (والمحجوز بانتظار الإثبات)">الرصيد</th>`;
   let body = '';
   for (const sh of sheets) {
-    body += sectionHeaderHtml(sh, cols.length + 2);
+    body += sectionHeaderHtml(sh, cols.length + 3);
     for (const e of empsOf(sh)) {
-      body += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td class="name">${esc(e.nameAr)}<span class="role">${esc(e.role)}</span></td>`;
+      body += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td class="name">${esc(e.nameAr)}</td><td class="jrole">${esc(e.role || '')}</td>`;
       if (showsBalance(e)) { const b = balanceOf(e); body += `<td class="${balanceCls(b)}" data-bal="${esc(e.email)}">${esc(balanceText(b))}</td>`; } else body += '<td class="bal none"></td>';
       for (const c of cols) {
         if (c.shift) body += `<td class="shift${canEdit(e.group) && shiftOpen(c.shift) ? ' can' : ''}" data-emp="${esc(e.email)}" data-period="${c.shift.key}">${esc(e.shifts?.[c.shift.key] || '')}</td>`;
@@ -400,7 +401,7 @@ function renderMonth(v) {
   }
   v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
     <span class="sp"></span>${legend()}</div>
-    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th><th class="jrole">Role</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeMonth(); };
   $('sSel').onchange = (ev) => { S.section = ev.target.value; render(); };
   v.querySelectorAll('td.cell.can').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date)));

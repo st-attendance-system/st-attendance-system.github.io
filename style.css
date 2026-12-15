@@ -90,3 +90,4 @@ table.grid td.bal { text-align: center; font-weight: 700; white-space: nowrap; c
 table.grid td.bal.warn { background: #fde68a; color: #713f12; }
 table.grid td.bal.out { background: #fecaca; color: #7f1d1d; }
 table.grid td.bal.none { cursor: default; color: var(--mute); font-weight: 400; }
+table.grid th.jrole, table.grid td.jrole { min-width: 64px; text-align: center; font-size: 12px; font-weight: 700; color: var(--teal); background: #f4f8fb; white-space: nowrap; }
