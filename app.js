@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215l';
+} from './lib.js?v=1215m';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -164,6 +164,7 @@ function startBaseListeners() {
   S.unsub.push(onSnapshot(doc(db, 'config', 'leave'), (d) => { S.leave = { year: LEAVE_YEAR, base: LEAVE_BASE, custom: {}, ...(d.exists() ? d.data() : {}) }; subscribeYear(); render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'calendar'), (d) => { if (d.exists()) S.calendar = { ...S.calendar, ...d.data() }; render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'sections'), (d) => { S.sections = d.exists() ? d.data().sections || {} : {}; render(); }));
+  S.unsub.push(onSnapshot(doc(db, 'config', 'coverage'), (d) => { S.cov = d.exists() ? { sections: {}, teams: {}, ...d.data() } : { sections: {}, teams: {} }; render(); }));
   S.unsub.push(onSnapshot(doc(db, 'config', 'locks'), (d) => { S.locks = new Map(Object.entries(d.exists() ? d.data().days || {} : {})); render(); }));
   subscribeReqs();
   setView(S.view);
@@ -488,6 +489,69 @@ function monthRecs(sheets, anyMonth = false) {
   }
   return out;
 }
+// ---------------- حد الغياب (تحذير التغطية) ----------------
+// الحد نسبة لكل قسم ولكل فريق (config/coverage) والأدمن يحدده. ينحسب Vacation و Pending Proof بس، وهو تحذير ما يمنع الحفظ.
+const COV_ST = ['Vacation', 'Pending Proof'];
+const covPct = (v) => (typeof v === 'number' && v > 0 && v <= 100 ? v : null);
+const covLimitSec = (sh) => covPct(S.cov?.sections?.[sh]);
+const covLimitTeam = (tk) => covPct(S.cov?.teams?.[tk]);
+const covMembers = (sh) => [...S.employees.values()].filter((e) => e.sheet === sh && e.active !== false);
+// الفرق داخل القسم (بدون ALL) إذا كانت أكثر من فريق
+function multiTeams(sh) {
+  const t = [...new Set(covMembers(sh).map((e) => e.team || '').filter((x) => x && x !== 'ALL'))].sort();
+  return t.length > 1 ? t : [];
+}
+const fmtPct = (x) => `${Math.round(x * 10) / 10}%`;
+// يحسب التجاوزات ليوم واحد: abs(e) هل الموظف غايب (إجازة مخططة) في اليوم
+function covDayIssues(sh, k, abs, onlyTeams = null) {
+  const out = [], mem = covMembers(sh); if (!mem.length) return out;
+  const g = mem[0].group || sh;
+  const lim = covLimitSec(sh);
+  if (lim && !onlyTeams) {
+    const n = mem.filter(abs).length, pct = (n / mem.length) * 100;
+    if (pct > lim) out.push({ k, sh, scope: `قسم ${sh}`, n, size: mem.length, pct, lim });
+  }
+  for (const t of multiTeams(sh)) {
+    if (onlyTeams && !onlyTeams.includes(t)) continue;
+    const tl = covLimitTeam(`${g}|${t}`); if (!tl) continue;
+    const tm = mem.filter((e) => e.team === t), n = tm.filter(abs).length, pct = (n / tm.length) * 100;
+    if (pct > tl) out.push({ k, sh, scope: `فريق ${t} (${sh})`, n, size: tm.length, pct, lim: tl });
+  }
+  return out;
+}
+const covLine = (i) => `${esc(i.scope)} – ${fmtD(i.k)}: ${i.n} من ${i.size} (${fmtPct(i.pct)}) والحد ${fmtPct(i.lim)}`;
+// تنبيه أول الصفحة: الأيام الجاية في الشهر المعروض اللي تعدّت الحد
+function coverageAlertHtml(sheets) {
+  if (role() === 'viewer' || !S.cov) return '';
+  const t = todayRiyadh(), hs = holidaySet(), dates = monthDates(S.month).filter((k) => k >= t && isWorkday(k, hs));
+  const items = [];
+  for (const sh of sheets) {
+    for (const k of dates) items.push(...covDayIssues(sh, k, (e) => COV_ST.includes(effOf(e, k)?.status)));
+  }
+  if (!items.length) return '';
+  const shown = items.slice(0, 12);
+  return `<div class="ppalert covalert"><div class="pphead">⚠ الإجازات المخططة (Vacation و Pending Proof) تعدّت حد الغياب في ${items.length} ${items.length === 1 ? 'يوم' : 'أيام'}:</div><ul>${shown.map((i) => `<li>${covLine(i)}</li>`).join('')}${items.length > shown.length ? `<li class="muted">و ${items.length - shown.length} ثانية في تبويب «تغطية الإجازات».</li>` : ''}</ul></div>`;
+}
+// وقت الحفظ: هل الإجازة الجديدة ترفع الغياب فوق الحد؟ (يقرأ جداول الأشهر اللي مو محملة)
+async function coverageWarnings(emp, dates, st) {
+  if (!COV_ST.includes(st) || !S.cov) return [];
+  const sh = emp.sheet, months = [...new Set(dates.map((d) => d.slice(0, 7)))], cells = new Map();
+  for (const m of months) {
+    const did = `${sh}_${m}`;
+    const d = S.attDocs?.get(did) || (await getDoc(doc(db, 'att', did)).then((x) => (x.exists() ? x.data() : null)).catch(() => null));
+    for (const [key, cell] of Object.entries(d?.c || {})) cells.set(key, cell);
+  }
+  const stOf = (e, k) => effective(cells.get(`${e.email}|${k}`))?.status;
+  const out = [];
+  for (const k of dates) {
+    if (COV_ST.includes(stOf(emp, k))) continue; // كان محسوب قبل، ما تغير شي
+    const all = covDayIssues(sh, k, (e) => e.email === emp.email || COV_ST.includes(stOf(e, k)));
+    // نعرض اللي يخص قسم الموظف وفريقه بس
+    out.push(...all.filter((i) => i.scope.startsWith('قسم') || i.scope.startsWith(`فريق ${emp.team} `)));
+  }
+  return out;
+}
+
 function pendingAlertHtml(sheets) {
   if (role() === 'viewer') return '';
   const runs = recRuns(monthRecs(sheets, true).filter((r) => r.st === 'Pending Proof' && canEditEmp(r.e)));
@@ -540,7 +604,7 @@ function renderMonth(v) {
       body += '</tr>';
     }
   }
-  v.innerHTML = `${pendingAlertHtml(sheets)}<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
+  v.innerHTML = `${pendingAlertHtml(sheets)}${coverageAlertHtml(sheets)}<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
     <span class="sp"></span>${legend()}</div>
     <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th><th class="jrole">Role</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>
     ${fOn && !shown ? '<p class="muted" style="padding:12px">ما فيه أحد عنده الحالة المختارة في هذا الشهر.</p>' : ''}
@@ -655,7 +719,7 @@ async function createRequest(emp, dates, status, f, lateReason) {
 // ---------------- نافذة تعديل الحالة ----------------
 async function openStatusDialog(empId, k, asReq = false) {
   const emp = S.employees.get(empId), rec = await getRec(empId, k), eff = effective(rec);
-  const dlg = $('dlg'), form = $('dlgForm');
+  const dlg = $('dlg'), form = $('dlgForm'); delete form.dataset.covOk;
   const cur = rec?.status || 'Active';
   const opts = STATUSES.filter((s) => (s.needs !== 'admin' || isAdmin()) && !(asReq && s.key === 'Unexcused') && (!offStatuses().includes(s.key) || isAdmin() || s.key === cur))
     .map((s) => `<option value="${s.key}" ${cur === s.key ? 'selected' : ''}>${s.key} – ${s.ar}${offStatuses().includes(s.key) ? ' (موقفة)' : ''}</option>`).join('');
@@ -673,7 +737,7 @@ async function openStatusDialog(empId, k, asReq = false) {
     <label data-f="task">نوع التاسك (إجباري، 200 حرف)<input name="taskRequest" maxlength="200" value="${esc(rec?.taskRequest || '')}"></label>
     <label>تطبيق لين تاريخ (اختياري)<input type="date" name="to" min="${k}"></label>
     ${asReq ? '<label>سبب التعديل المتأخر (إجباري، 200 حرف)<input name="lateReason" maxlength="200"></label>' : ''}
-    <div class="err" id="dlgErr"></div>
+    <div class="err" id="dlgErr"></div><div class="covwarn" id="dlgWarn" hidden></div>
     <div class="row"><button value="cancel" formnovalidate>إلغاء</button><button id="dlgSave" class="primary" value="save">${asReq ? 'إرسال طلب تعديل' : 'حفظ'}</button></div>`;
   const sync = () => {
     const st = form.status.value, need = statusInfo(st).needs;
@@ -711,7 +775,18 @@ async function openStatusDialog(empId, k, asReq = false) {
     }
     if (!isAdmin() && offStatuses().includes(st)) errs.push(`حالة ${st} موقفة حالياً من الأدمن، اختر حالة ثانية.`);
     if (errs.length) { $('dlgErr').innerHTML = errs.map(esc).join('<br>'); return; }
+    $('dlgErr').textContent = '';
     $('dlgSave').disabled = true;
+    // تحذير حد الغياب: يطلع مرة، والضغطة الثانية تحفظ
+    const sig = `${st}|${dates.join(',')}`;
+    if (form.dataset.covOk !== sig) {
+      const ws = await coverageWarnings(emp, dates, st).catch(() => []);
+      if (ws.length) {
+        const w = $('dlgWarn'); w.hidden = false;
+        w.innerHTML = `<b>⚠ تحذير: الغياب يتعدّى الحد</b><ul>${ws.slice(0, 6).map((i) => `<li>${covLine(i)}</li>`).join('')}${ws.length > 6 ? `<li>و ${ws.length - 6} ثانية</li>` : ''}</ul>تقدر تحفظ عادي، اضغط «حفظ رغم التحذير».`;
+        form.dataset.covOk = sig; $('dlgSave').textContent = 'حفظ رغم التحذير'; $('dlgSave').disabled = false; return;
+      }
+    }
     try { await saveStatus(emp, dates, st, f); dlg.close(); toast('انحفظ'); if (S.view === 'pending') subscribePending(); }
     catch (e) { $('dlgErr').textContent = friendlyError(e); $('dlgSave').disabled = false; }
   };
@@ -832,24 +907,37 @@ async function exportDist() {
 }
 
 function renderCoverage(v) {
-  const dates = monthDates(S.month), absent = ['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'];
+  const dates = monthDates(S.month), absent = ['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'], hs = holidaySet();
   const head = dates.map((k) => `<th class="${holidayName(k) ? 'hol' : isWeekend(k) ? 'wk' : ''}">${+k.slice(8)}</th>`).join('');
   const total = Object.fromEntries(dates.map((k) => [k, 0]));
+  const covCell = (list, k, lim, shown) => {
+    const n = shown.filter((e) => absent.includes(effOf(e, k)?.status)).length;
+    const pctAll = shown.length ? n / shown.length : 0;
+    let bg = n === 0 ? '' : pctAll >= 0.25 ? '#fecaca' : pctAll >= 0.15 ? '#fed7aa' : '#fef3c7', cls = '', title = '';
+    if (lim && isWorkday(k, hs) && list.length) {
+      const pn = list.filter((e) => COV_ST.includes(effOf(e, k)?.status)).length, pp = (pn / list.length) * 100;
+      if (pp > lim) { cls = 'over'; title = `الإجازات المخططة ${pn} من ${list.length} (${fmtPct(pp)}) والحد ${fmtPct(lim)}`; }
+    }
+    return { n, html: `<td class="${cls}" style="background:${bg}" ${title ? `title="${esc(title)}"` : ''}>${n || ''}</td>` };
+  };
   let body = '';
   for (const sh of sectionKeys()) {
     const emps = empsOf(sh); if (!emps.length) continue;
-    body += `<tr><td class="name">${esc(sh)} <span class="role">${emps.length}</span></td>`;
-    for (const k of dates) {
-      const n = emps.filter((e) => absent.includes(effOf(e, k)?.status)).length;
-      total[k] += n;
-      const pct = n / emps.length, bg = n === 0 ? '' : pct >= 0.25 ? '#fecaca' : pct >= 0.15 ? '#fed7aa' : '#fef3c7';
-      body += `<td style="background:${bg}">${n || ''}</td>`;
-    }
+    const mem = covMembers(sh), lim = covLimitSec(sh), g = mem[0]?.group || sh;
+    body += `<tr><td class="name">${esc(sh)} <span class="role">${emps.length}</span>${lim ? ` <span class="covlim">حد ${fmtPct(lim)}</span>` : ''}</td>`;
+    for (const k of dates) { const c = covCell(mem, k, lim, emps); total[k] += c.n; body += c.html; }
     body += '</tr>';
+    for (const t of multiTeams(sh)) {
+      const tEmps = emps.filter((e) => e.team === t); if (!tEmps.length) continue;
+      const tm = mem.filter((e) => e.team === t), tl = covLimitTeam(`${g}|${t}`);
+      body += `<tr class="covteam"><td class="name">↳ ${esc(t)} <span class="role">${tEmps.length}</span>${tl ? ` <span class="covlim">حد ${fmtPct(tl)}</span>` : ''}</td>`;
+      for (const k of dates) body += covCell(tm, k, tl, tEmps).html;
+      body += '</tr>';
+    }
   }
   body += `<tr><td class="name"><b>الإجمالي</b></td>${dates.map((k) => `<td><b>${total[k] || ''}</b></td>`).join('')}</tr>`;
-  v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><span class="muted">عدد الغائبين (إجازة، مرضية، بانتظار الإثبات، غير مبرر) لكل قسم في كل يوم</span></div>
-    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">القسم</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><span class="muted">عدد الغائبين (إجازة، مرضية، بانتظار الإثبات، غير مبرر) لكل قسم في كل يوم. الخانة بإطار أحمر: الإجازات المخططة (Vacation و Pending Proof) تعدّت حد الغياب.</span></div>
+    <div class="gridwrap"><table class="grid cov"><thead><tr><th class="name">القسم</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeRange(...monthEdges(S.month)); };
 }
 
@@ -1026,6 +1114,12 @@ async function renderAdmin(v) {
       <input id="lvDays" type="number" min="0" max="365" style="width:80px" placeholder="أيام"><label><input type="checkbox" id="lvNone"> بدون رصيد</label><button id="lvAdd" class="primary">حفظ الاستثناء</button></div>
     <p class="muted">ينخصم Vacation بس بالأيام التقويمية، و Pending Proof يطلع محجوز لين ينضاف رقم سهل أو يتحول Unexcused.</p>
    </div>
+   <div class="card"><h3>حد الغياب (تحذير التغطية)</h3>
+    <p class="muted">أعلى نسبة غياب مسموحة باليوم من الإجازات المخططة (Vacation و Pending Proof). إذا تعدّتها يطلع تحذير للقائد وقت الحفظ وأول الصفحة، ويقدر يحفظ عادي. فاضي = بدون حد.</p>
+    <table class="list covset"><tbody>${secs.map((sh) => { const g = covMembers(sh)[0]?.group || sh; return `<tr><td><b>${esc(sh)}</b> <span class="muted">(${covMembers(sh).length})</span></td><td><input type="number" min="1" max="100" step="1" data-covsec="${esc(sh)}" value="${esc(String(S.cov?.sections?.[sh] ?? ''))}"> %</td></tr>`
+      + multiTeams(sh).map((t) => `<tr><td>↳ فريق ${esc(t)} <span class="muted">(${covMembers(sh).filter((e) => e.team === t).length})</span></td><td><input type="number" min="1" max="100" step="1" data-covteam="${esc(`${g}|${t}`)}" value="${esc(String(S.cov?.teams?.[`${g}|${t}`] ?? ''))}"> %</td></tr>`).join(''); }).join('')}</tbody></table>
+    <button id="covSave" class="primary">حفظ حدود الغياب</button>
+   </div>
    <div class="card"><h3>الحالات المتاحة للقادة</h3>
     <p class="muted">شِل الصح عن الحالة عشان توقفها مؤقتاً. الأيام المسجلة عليها قبل تبقى مثل ما هي، والأدمن يقدر يستخدمها دايماً.</p>
     <div class="bar">${STATUSES.filter((s) => !['Active', 'Unexcused'].includes(s.key)).map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-st="${esc(s.key)}" ${offStatuses().includes(s.key) ? '' : 'checked'}>${esc(s.key)} – ${esc(s.ar)}</label>`).join(' ')}</div>
@@ -1070,6 +1164,19 @@ async function renderAdmin(v) {
     const em = $('lvEmp').value, none = $('lvNone').checked, n = Number($('lvDays').value);
     if (!none && (!$('lvDays').value || !Number.isInteger(n) || n < 0 || n > 365)) return toast('اكتب عدد الأيام أو اختر بدون رصيد');
     try { await saveLeave({ base: S.leave.base ?? LEAVE_BASE, custom: { ...(S.leave.custom || {}), [em]: none ? null : n } }, 'استثناء رصيد إجازات'); toast('انحفظ'); reb(); } catch (e) { toast(friendlyError(e)); }
+  };
+  $('covSave').onclick = async () => {
+    const sections = {}, teams = {}; let bad = '';
+    const rd = (inp) => { const t = inp.value.trim(); if (!t) return null; const n = Number(t); if (!(n > 0 && n <= 100)) { bad = 'النسبة لازم بين 1 و 100'; return null; } return Math.round(n * 10) / 10; };
+    v.querySelectorAll('[data-covsec]').forEach((i) => { const n = rd(i); if (n !== null) sections[i.dataset.covsec] = n; });
+    v.querySelectorAll('[data-covteam]').forEach((i) => { const n = rd(i); if (n !== null) teams[i.dataset.covteam] = n; });
+    if (bad) return toast(bad);
+    try {
+      const batch = writeBatch(db);
+      const lastLogId = addLog(batch, { kind: 'config', path: 'config/coverage', before: { sections: S.cov?.sections || {}, teams: S.cov?.teams || {} }, after: { sections, teams }, note: 'حدود الغياب (تحذير التغطية)' });
+      batch.set(doc(db, 'config', 'coverage'), { sections, teams, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+      await batch.commit(); toast('انحفظ'); reb();
+    } catch (e) { toast(friendlyError(e)); }
   };
   v.querySelectorAll('[data-lvdel]').forEach((b) => (b.onclick = async () => {
     const custom = { ...(S.leave.custom || {}) }; delete custom[b.dataset.lvdel];
