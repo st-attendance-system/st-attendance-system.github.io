@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215f';
+} from './lib.js?v=1215g';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -599,14 +599,14 @@ async function openStatusDialog(empId, k) {
     ${rec?.status === 'Pending Proof' && rec.proofDeadline ? `<div class="muted">آخر موعد للإثبات: ${rec.proofDeadline.toDate().toLocaleDateString('ar-SA-u-ca-gregory')}</div>` : ''}
     <label>الحالة<select name="status">${opts}</select></label>
     <div data-f="sahl">
-      <label>رقم الإجازة في «سهل» (إجباري، 4 إلى 10 أرقام)<input name="sahl" inputmode="numeric" pattern="[0-9]{4,10}" maxlength="10" value="${esc(rec?.sahl || '')}"></label>
+      <label>رقم الإجازة في «سهل» (إجباري)<input name="sahl" inputmode="numeric" pattern="[0-9]{4,10}" maxlength="10" value="${esc(rec?.sahl || '')}"></label>
       <label>تاريخ التقديم في «سهل» (إجباري)<input type="date" name="sahlDate" value="${esc(rec?.sahlDate || '')}"></label>
       <label>ملاحظات (اختياري، 140 حرف)<input name="leaveNote" maxlength="140" value="${esc(rec?.leaveNote || '')}"></label>
     </div>
     <div class="row" data-f="time"><label>من<input type="time" name="fromTime" value="${esc(rec?.fromTime || '')}"></label><label>إلى<input type="time" name="toTime" value="${esc(rec?.toTime || '')}"></label></div>
     <label data-f="reason">السبب (إجباري، 200 حرف)<input name="reason" maxlength="200" value="${esc(rec?.reason || '')}"></label>
     <label data-f="task">نوع التاسك (إجباري، 200 حرف)<input name="taskRequest" maxlength="200" value="${esc(rec?.taskRequest || '')}"></label>
-    <label>تطبيق لين تاريخ (اختياري، أيام العمل فقط)<input type="date" name="to" min="${k}"></label>
+    <label>تطبيق لين تاريخ (اختياري)<input type="date" name="to" min="${k}"></label>
     <div class="err" id="dlgErr"></div>
     <div class="row"><button value="cancel" formnovalidate>إلغاء</button><button id="dlgSave" class="primary" value="save">حفظ</button></div>`;
   const sync = () => {
