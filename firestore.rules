@@ -1,0 +1,209 @@
+rules_version = '2';
+// صفحة الحضور والإجازات – قواعد الحماية على الخادم
+// كل القراءة تحتاج تسجيل دخول + حساب مفعّل في users مربوط بنفس حساب الدخول (uid)
+// كل تعديل لازم يكتب معه سطر في logs بنفس العملية (سجل لا يُعدَّل ولا يُحذف)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null && request.auth.token.email is string; }
+    function me() { return request.auth.token.email.lower(); }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(me())); }
+    function isUser() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(me()))
+        && userDoc().data.active == true
+        // الحساب لازم يكون نفس الحساب اللي أنشأه الأدمن (عشان ما أحد يسجل بإيميل غيره)
+        && userDoc().data.uid == request.auth.uid
+        // أول دخول بالرقم الوظيفي: ما يشوف شي لين يغير كلمة المرور
+        && userDoc().data.get('mustChange', false) != true;
+    }
+    // الأدوار: viewer اطلاع، editor مشرف/قائد (أقسامه)، head رئيس قسم (أقسامه)، manager حساب الإدارة (كل الأقسام)، admin
+    function role() { return userDoc().data.role; }
+    function isAdmin() { return isUser() && role() == 'admin'; }
+    function isEditor() { return isUser() && role() in ['editor', 'head', 'manager', 'admin']; }
+    function seesAll() { return isUser() && role() in ['admin', 'manager']; }
+    function canEditGroup(g) {
+      return isUser() && (role() in ['admin', 'manager'] || (role() in ['editor', 'head'] && g in userDoc().data.groups));
+    }
+    // كل شخص يشوف قسمه بس: أقسامه في الصلاحية + قسمه هو في قائمة الموظفين. الإدارة والأدمن يشوفون الكل
+    function mySheet() { return get(/databases/$(database)/documents/config/roster).data.emps.get(me(), {}).get('sheet', ''); }
+    function canSee(sheet) {
+      return isUser() && (role() in ['admin', 'manager'] || sheet in userDoc().data.groups || mySheet() == sheet);
+    }
+
+    // كل كتابة تحمل lastLogId جديد، والسطر لازم ينكتب بنفس العملية
+    // (سطر السجل لازم يكون انكتب بنفس العملية: وقته = وقت الطلب)
+    function logged() {
+      return request.resource.data.lastLogId is string
+        && getAfter(/databases/$(database)/documents/logs/$(request.resource.data.lastLogId)).data.at == request.time;
+    }
+    function stamped() {
+      return request.resource.data.updatedBy == me() && request.resource.data.updatedAt == request.time;
+    }
+
+    // ---------- المستخدمون والصلاحيات (الأدمن فقط) ----------
+    match /users/{email} {
+      allow read: if signedIn() && ((email == me() && resource.data.uid == request.auth.uid) || isAdmin());
+      allow create, update: if isAdmin() && email == email.lower()
+        && request.resource.data.role in ['viewer', 'editor', 'head', 'manager', 'admin']
+        && request.resource.data.groups is list
+        && request.resource.data.active is bool
+        && request.resource.data.uid is string
+        && request.resource.data.get('mustChange', false) is bool
+        && stamped() && logged();
+      // صاحب الحساب يقفل علامة "أول دخول" بعد ما يغير كلمة المرور، وما يقدر يغير شي ثاني
+      allow update: if signedIn() && email == me()
+        && resource.data.uid == request.auth.uid && resource.data.active == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChange', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.mustChange == false
+        && stamped() && logged();
+      allow delete: if false;
+    }
+
+    // ---------- الإعدادات: calendar (العطل والفترات)، sections (القادة والمشرفين)، locks (الأيام المقفلة)، roster (الموظفين) ----------
+    match /config/{docId} {
+      allow read: if isUser();
+      allow create, update: if isAdmin() && stamped() && logged();
+      allow delete: if false;
+    }
+
+    // ---------- قائمة الموظفين: مستند واحد config/roster { emps: { email: {sheet, group, ...} } } (الأدمن فقط) ----------
+    function roster() { return get(/databases/$(database)/documents/config/roster).data; }
+    function empGroup(emp) { return roster().emps.get(emp, {'group': ''}).get('group', ''); }
+
+    // ---------- الحالات اليومية ----------
+    // مستند واحد لكل قسم في الشهر: att/{القسم}_{YYYY-MM}  { sheet, month, c: { 'email|YYYY-MM-DD': {status, ...} } }
+    // اليوم اللي ما له خانة = Active (الأصل الكل حاضر). القائد يسجل بس الاستثناءات.
+    function dateTs(d) {
+      return timestamp.date(int(d[0:4]), int(d[5:7]), int(d[8:10]));
+    }
+    function timeOk(d) {
+      return d.get('fromTime', '').matches('^[0-2][0-9]:[0-5][0-9]$') && d.get('toTime', '').matches('^[0-2][0-9]:[0-5][0-9]$');
+    }
+    function validCell(d, date) { return validCell2(d, d.get('status', ''), dateTs(date)); }
+    function validCell2(d, st, day) {
+      return d.keys().hasOnly(['status', 'sahl', 'sahlDate', 'leaveNote', 'fromTime', 'toTime', 'reason', 'taskRequest', 'proofDeadline'])
+        && st in ['Active', 'Online', 'Vacation', 'Sick Leave', 'Excuse', 'Task', 'Pending Proof', 'Unexcused', 'Off']
+        // الإجازة والمرضية: رقم سهل (4-10 أرقام) + تاريخ التقديم، والملاحظات اختيارية (140 حرف)
+        && (!(st in ['Vacation', 'Sick Leave'])
+            || (d.get('sahl', '') is string && d.get('sahl', '').matches('^[0-9]{4,10}$')
+                && d.get('sahlDate', '') is string && d.get('sahlDate', '').matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$')))
+        && (d.get('leaveNote', '') is string && d.get('leaveNote', '').size() <= 140)
+        // الاستئذان: وقت من/إلى + السبب
+        && (st != 'Excuse' || (timeOk(d) && d.get('reason', '').size() >= 3 && d.get('reason', '').size() <= 200))
+        // المهمة: الوقت + الطلب
+        && (st != 'Task' || (timeOk(d) && d.get('taskRequest', '').size() >= 3 && d.get('taskRequest', '').size() <= 200))
+        // بانتظار الإثبات: آخر موعد محسوب (3 أيام عمل) وما يبعد أكثر من 14 يوم عن تاريخ الغياب
+        && (st != 'Pending Proof'
+            || (d.get('proofDeadline', null) is timestamp
+                && d.proofDeadline > day - duration.value(14, 'd')
+                && d.proofDeadline < day + duration.value(14, 'd')));
+    }
+    function locksDays() { return get(/databases/$(database)/documents/config/locks).data.days; }
+
+    // ---------- مواعيد الفتح والقفل (محسوبة من فترات الشفت في config/calendar) ----------
+    function cal() { return get(/databases/$(database)/documents/config/calendar).data; }
+    function riyadhNow() { return request.time + duration.value(3, 'h'); }
+    function pad2(n) { return n < 10 ? '0' + string(n) : string(n); }
+    function ymKey(t) { return string(t.year()) + '-' + pad2(t.month()); }
+    function todayKey() { let t = riyadhNow(); return ymKey(t) + '-' + pad2(t.day()); }
+    // جدول الفترة الجاية يفتح للقائد يوم 25 من الشهر اللي قبلها
+    function openUntil() {
+      let t = riyadhNow();
+      return cal().get('horizon', {}).get(t.day() >= 25 ? ymKey(t) : ymKey(t - duration.value(t.day(), 'd')), '');
+    }
+
+    // كل كتابة تعدل خانة وحدة (اسمها في cells[0]) عشان الفحص يبقى داخل حدود Firestore
+    function lockOk(lk, pend) { return lk.locked != true || (lk.exceptPending == true && pend); }
+    function cellWriteOk(sheet, month) {
+      let key = request.resource.data.cells[0];
+      let parts = key.split('[|]');
+      let date = parts[parts.size() - 1];
+      let nc = request.resource.data.c.get(key, null);
+      let old = resource.data.c.get(key, {'status': ''});
+      let pend = old.get('status', '') == 'Pending Proof';
+      return parts.size() == 2
+        && date.matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$') && date[0:7] == month
+        // الموظف لازم يكون من نفس القسم (حسب قائمة الموظفين)
+        && empGroup(parts[0]) == sheet
+        && nc is map
+        && validCell(nc, date)
+        && isUser()
+        && (role() == 'admin'
+            || ((role() == 'manager' || (role() in ['editor', 'head'] && sheet in userDoc().data.groups))
+                && nc.status != 'Unexcused'
+                // الحالات اللي أوقفها الأدمن (مثل Online)
+                && !(nc.status in cal().get('offStatuses', []))
+                // جدول الفترة الجاية ما فتح للحين (يفتح يوم 25)
+                && date <= openUntil()
+                // الفترة القديمة انقفلت (بداية ثالث يوم عمل من الجديدة)، ما عدا Pending Proof لين مهلته
+                && (todayKey() < cal().get('closes', {}).get(date, '9999-12-31') || pend)
+                // إقفال الأدمن للتقييم الشهري
+                && lockOk(locksDays().get(date, {'locked': false, 'exceptPending': false}), pend)
+                // بعد انتهاء مهلة الإثبات ما يعدلها إلا الأدمن
+                && (!pend || request.time <= old.proofDeadline)));
+    }
+
+    match /att/{docId} {
+      // اسم المستند = القسم_YYYY-MM
+      allow read: if seesAll() || canSee(docId[0:docId.size() - 8]);
+      // الأدمن يجهز مستند فاضي لكل قسم وشهر
+      allow create: if isAdmin() && stamped() && logged()
+        && request.resource.data.keys().hasOnly(['sheet', 'month', 'c', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.month is string
+        && request.resource.data.month.matches('^20[0-9]{2}-[01][0-9]$')
+        && docId == request.resource.data.sheet + '_' + request.resource.data.month
+        && request.resource.data.c == {};
+      allow update: if stamped() && logged()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['c', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.cells is list
+        && request.resource.data.cells.size() == 1
+        && request.resource.data.c.diff(resource.data.c).affectedKeys().hasOnly(request.resource.data.cells)
+        && cellWriteOk(resource.data.sheet, resource.data.month);
+      allow delete: if false;
+    }
+
+    // ---------- الشفتات: مستند لكل قسم shifts/{القسم}  { s: { 'email|فترة': 'الشفت' } } ----------
+    // القائد يحدد شفت الفترة من يوم 25 اللي قبلها لين أول يوم فيها (بعدها ينقفل)
+    function shiftOk(sheet, key, s) {
+      return key.split('[|]').size() == 2
+        && empGroup(key.split('[|]')[0]) == sheet
+        && shiftOpen(cal().get('periodFrom', {}).get(key.split('[|]')[1], ''))
+        && s.get(key, null) is string && s.get(key, '').size() <= 40;
+    }
+    function shiftOpen(from) { return from != '' && from <= openUntil() && todayKey() < from; }
+    match /shifts/{sheet} {
+      allow read: if canSee(sheet);
+      allow create: if isAdmin() && stamped() && logged()
+        && request.resource.data.keys().hasOnly(['s', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.s is map;
+      allow update: if stamped() && logged()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['s', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.s is map
+        && (isAdmin()
+            || (canEditGroup(sheet)
+                && request.resource.data.cells is list && request.resource.data.cells.size() == 1
+                && request.resource.data.s.diff(resource.data.s).affectedKeys().hasOnly(request.resource.data.cells)
+                && shiftOk(sheet, request.resource.data.cells[0], request.resource.data.s)));
+      allow delete: if false;
+    }
+
+    // ---------- سجل التغييرات (إضافة فقط) ----------
+    match /logs/{logId} {
+      allow read: if seesAll()
+        || (isEditor() && role() in ['editor', 'head'] && resource.data.group in userDoc().data.groups);
+      allow create: if signedIn()
+        && request.resource.data.by == me()
+        && request.resource.data.at == request.time
+        && ((isEditor()
+             && request.resource.data.kind in ['attendance', 'shift', 'employee', 'user', 'config']
+             && (request.resource.data.kind in ['attendance', 'shift'] || isAdmin()))
+            || (request.resource.data.kind == 'self' && request.resource.data.path == 'users/' + me()))
+        && request.resource.data.path is string
+        // السطر لازم يخص المستند اللي انكتب معه
+        && request.resource.data.path.matches('^(att|shifts|users|config)/[^/]+$')
+        && getAfter(path('/databases/' + database + '/documents/' + request.resource.data.path)).data.lastLogId == logId;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -55,8 +55,11 @@ export function validate(status, f, isAdmin) {
   const errs = [];
   const timeRe = /^[0-2][0-9]:[0-5][0-9]$/;
   if (status === 'Unexcused' && !isAdmin) errs.push('حالة Unexcused تتحول تلقائياً بعد انتهاء المهلة، أو يضعها الأدمن.');
-  if (['Vacation', 'Sick Leave'].includes(status) && !(f.sahl && f.sahl.trim().length >= 3))
-    errs.push('رقم طلب «سهل» إلزامي للإجازة والمرضية. إذا ما فيه رقم اختر Pending Proof.');
+  if (['Vacation', 'Sick Leave'].includes(status)) {
+    if (!/^[0-9]{4,10}$/.test((f.sahl || '').trim())) errs.push('رقم الإجازة في «سهل» إلزامي: أرقام بس، من 4 إلى 10 خانات. إذا ما فيه رقم اختر Pending Proof.');
+    if (!/^20[0-9]{2}-[01][0-9]-[0-3][0-9]$/.test(f.sahlDate || '')) errs.push('تاريخ تقديم الإجازة في «سهل» إلزامي.');
+    if ((f.leaveNote || '').trim().length > 140) errs.push('الملاحظات ما تتعدى 140 حرف.');
+  }
   if (status === 'Excuse') {
     if (!timeRe.test(f.fromTime || '') || !timeRe.test(f.toTime || '')) errs.push('الاستئذان يحتاج وقت البداية والنهاية.');
     if (!(f.reason && f.reason.trim().length >= 3)) errs.push('الاستئذان يحتاج السبب.');

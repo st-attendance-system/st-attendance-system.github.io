@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js';
+} from './lib.js?v=1215e';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -383,7 +383,7 @@ function cellHtml(e, k) {
   if (eff) {
     const si = statusInfo(eff.status); style = `background:${si.color};color:${si.fg}`; txt = eff.status;
     if (eff.auto) { cls += ' auto'; title += ' – تحوّلت Unexcused لانتهاء مهلة الإثبات'; }
-    if (rec?.sahl) title += ` – سهل: ${rec.sahl}`;
+    if (rec?.sahl) title += ` – سهل: ${rec.sahl}${rec.sahlDate ? ' (قُدّمت ' + rec.sahlDate + ')' : ''}${rec.leaveNote ? ' – ' + rec.leaveNote : ''}`;
     if (rec?.reason) title += ` – ${rec.reason}`;
     if (rec?.taskRequest) title += ` – ${rec.taskRequest}`;
     if (rec?.fromTime) title += ` (${rec.fromTime}–${rec.toTime})`;
@@ -411,7 +411,7 @@ function recRuns(recs) {
     list.sort((a, b) => a.date.localeCompare(b.date));
     let cur = null;
     for (const r of list) {
-      const sig = [r.st, r.auto, r.sahl || '', r.reason || '', r.taskRequest || '', r.fromTime || '', r.toTime || '', tsKey(r.proofDeadline)].join('|');
+      const sig = [r.st, r.auto, r.sahl || '', r.sahlDate || '', r.leaveNote || '', r.reason || '', r.taskRequest || '', r.fromTime || '', r.toTime || '', tsKey(r.proofDeadline)].join('|');
       const gapOk = cur && cur.sig === sig && datesBetween(addDays(cur.to, 1), addDays(r.date, -1)).every((k) => !isWorkday(k, hs) && !list.some((x) => x.date === k));
       if (gapOk) { cur.to = r.date; cur.days++; } else { cur = { ...r, sig, from: r.date, to: r.date, days: 1 }; runs.push(cur); }
     }
@@ -422,9 +422,9 @@ function detailText(r) {
   if (r.auto) return `تحوّلت Unexcused تلقائياً (انتهت مهلة الإثبات ${tsKey(r.proofDeadline)})`;
   const tm = r.fromTime ? `من ${r.fromTime} إلى ${r.toTime}` : '';
   switch (r.st) {
-    case 'Task': return `الطلب: ${r.taskRequest || '—'}${tm ? ' – ' + tm : ''}`;
+    case 'Task': return `نوع التاسك: ${r.taskRequest || '—'}${tm ? ' – ' + tm : ''}`;
     case 'Excuse': return `السبب: ${r.reason || '—'}${tm ? ' – ' + tm : ''}`;
-    case 'Vacation': case 'Sick Leave': return `رقم سهل: ${r.sahl || '—'}`;
+    case 'Vacation': case 'Sick Leave': return `رقم سهل: ${r.sahl || '—'}${r.sahlDate ? ` – تاريخ التقديم ${r.sahlDate}` : ''}${r.leaveNote ? ` – ملاحظات: ${r.leaveNote}` : ''}`;
     case 'Pending Proof': { const dk = tsKey(r.proofDeadline), n = workdaysLeft(dk); return dk ? `آخر موعد للإثبات ${dk} – باقي ${n} ${n === 1 ? 'يوم عمل' : 'أيام عمل'}` : 'بانتظار رقم سهل'; }
     default: return r.reason || r.taskRequest || r.sahl || '';
   }
@@ -507,7 +507,7 @@ function renderMonth(v) {
 }
 
 // ---------------- الكتابة مع السجل ----------------
-const REC_FIELDS = ['status', 'sahl', 'fromTime', 'toTime', 'reason', 'taskRequest', 'proofDeadline'];
+const REC_FIELDS = ['status', 'sahl', 'sahlDate', 'leaveNote', 'fromTime', 'toTime', 'reason', 'taskRequest', 'proofDeadline'];
 function snapshotOf(rec) {
   if (!rec) return null;
   const o = {};
@@ -576,7 +576,10 @@ async function saveStatus(emp, dates, status, f, note = '') {
       : Timestamp.fromDate(endOfDayRiyadh(proofDeadlineKey(dates[0], hs)));
   }
   const cell = { status };
-  if (['Vacation', 'Sick Leave'].includes(status)) cell.sahl = f.sahl.trim();
+  if (['Vacation', 'Sick Leave'].includes(status)) {
+    Object.assign(cell, { sahl: f.sahl.trim(), sahlDate: f.sahlDate });
+    if ((f.leaveNote || '').trim()) cell.leaveNote = f.leaveNote.trim();
+  }
   if (status === 'Excuse') Object.assign(cell, { fromTime: f.fromTime, toTime: f.toTime, reason: f.reason.trim() });
   if (status === 'Task') Object.assign(cell, { fromTime: f.fromTime, toTime: f.toTime, taskRequest: f.taskRequest.trim() });
   if (status === 'Pending Proof') cell.proofDeadline = deadline;
@@ -595,10 +598,14 @@ async function openStatusDialog(empId, k) {
   form.innerHTML = `<h3>${esc(emp.nameAr)}</h3><div class="muted">${DAY_AR[dayOfWeek(k)]} ${k}${eff?.auto ? ' – <b style="color:#b91c1c">تحوّلت Unexcused (انتهت المهلة)</b>' : ''}</div>
     ${rec?.status === 'Pending Proof' && rec.proofDeadline ? `<div class="muted">آخر موعد للإثبات: ${rec.proofDeadline.toDate().toLocaleDateString('ar-SA-u-ca-gregory')}</div>` : ''}
     <label>الحالة<select name="status">${opts}</select></label>
-    <label data-f="sahl">رقم طلب «سهل»<input name="sahl" value="${esc(rec?.sahl || '')}"></label>
+    <div data-f="sahl">
+      <label>رقم الإجازة في «سهل» (إجباري، 4 إلى 10 أرقام)<input name="sahl" inputmode="numeric" pattern="[0-9]{4,10}" maxlength="10" value="${esc(rec?.sahl || '')}"></label>
+      <label>تاريخ التقديم في «سهل» (إجباري)<input type="date" name="sahlDate" value="${esc(rec?.sahlDate || '')}"></label>
+      <label>ملاحظات (اختياري، 140 حرف)<input name="leaveNote" maxlength="140" value="${esc(rec?.leaveNote || '')}"></label>
+    </div>
     <div class="row" data-f="time"><label>من<input type="time" name="fromTime" value="${esc(rec?.fromTime || '')}"></label><label>إلى<input type="time" name="toTime" value="${esc(rec?.toTime || '')}"></label></div>
-    <label data-f="reason">السبب<input name="reason" value="${esc(rec?.reason || '')}"></label>
-    <label data-f="task">الطلب<input name="taskRequest" value="${esc(rec?.taskRequest || '')}"></label>
+    <label data-f="reason">السبب (إجباري، 200 حرف)<input name="reason" maxlength="200" value="${esc(rec?.reason || '')}"></label>
+    <label data-f="task">نوع التاسك (إجباري، 200 حرف)<input name="taskRequest" maxlength="200" value="${esc(rec?.taskRequest || '')}"></label>
     <label>تطبيق لين تاريخ (اختياري، أيام العمل فقط)<input type="date" name="to" min="${k}"></label>
     <div class="err" id="dlgErr"></div>
     <div class="row"><button value="cancel" formnovalidate>إلغاء</button><button id="dlgSave" class="primary" value="save">حفظ</button></div>`;
@@ -613,7 +620,7 @@ async function openStatusDialog(empId, k) {
   $('dlgSave').onclick = async (ev) => {
     ev.preventDefault();
     const st = form.status.value;
-    const f = { sahl: form.sahl.value, fromTime: form.fromTime.value, toTime: form.toTime.value, reason: form.reason.value, taskRequest: form.taskRequest.value };
+    const f = { sahl: form.sahl.value, sahlDate: form.sahlDate.value, leaveNote: form.leaveNote.value, fromTime: form.fromTime.value, toTime: form.toTime.value, reason: form.reason.value, taskRequest: form.taskRequest.value };
     const errs = validate(st, f, isAdmin());
     const to = form.to.value;
     let dates = [k];
@@ -1160,16 +1167,16 @@ async function exportExcel(from, to) {
       for (const k of dates) {
         const rec = recs.get(`${e.email}_${k}`), eff = effective(rec);
         if (!eff || !['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'].includes(eff.status)) { if (isWorkday(k, holidaySet())) flush(); continue; }
-        const key = eff.status + '|' + (rec.sahl || '');
+        const key = eff.status + '|' + (rec.sahl || '') + '|' + (rec.sahlDate || '');
         if (run && run.key === key) run.to = k;
-        else { flush(); run = { key, email: e.email, name: e.nameAr, sheet: e.sheet, status: eff.status, from: k, to: k, sahl: rec.sahl || '', deadline: rec.proofDeadline?.toDate().toISOString().slice(0, 10) || '', auto: eff.auto }; }
+        else { flush(); run = { key, email: e.email, name: e.nameAr, sheet: e.sheet, status: eff.status, from: k, to: k, sahl: rec.sahl || '', sahlDate: rec.sahlDate || '', leaveNote: rec.leaveNote || '', deadline: rec.proofDeadline?.toDate().toISOString().slice(0, 10) || '', auto: eff.auto }; }
       }
       flush();
     }
   }
   const lw = wb.addWorksheet('Pending Proof & Leaves', { views: [{ rightToLeft: true }] });
-  lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'آخر موعد للإثبات', 'ملاحظات']).font = { bold: true };
-  leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : '']));
+  lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'تاريخ التقديم في "سهل"', 'آخر موعد للإثبات', 'ملاحظات']).font = { bold: true };
+  leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.sahlDate, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : r.leaveNote]));
   // السجل: الإدارة والأدمن الكل، والمشرف ورئيس القسم أقسامهم بس
   const logDocs = seesAll() ? (await getDocs(query(collection(db, 'logs'), where('date', '>=', from), where('date', '<=', to)))).docs
     : (S.user.groups || []).length ? (await getDocs(query(collection(db, 'logs'), where('group', 'in', S.user.groups.slice(0, 10))))).docs.filter((d) => { const k = d.data().date || ''; return k >= from && k <= to; }) : [];
