@@ -99,3 +99,17 @@ table.grid td.bal.warn { background: #fde68a; color: #713f12; }
 table.grid td.bal.out { background: #fecaca; color: #7f1d1d; }
 table.grid td.bal.none { cursor: default; color: var(--mute); font-weight: 400; }
 table.grid th.jrole, table.grid td.jrole { min-width: 64px; text-align: center; font-size: 12px; font-weight: 700; color: var(--teal); background: #f4f8fb; white-space: nowrap; }
+
+/* تنبيه بانتظار الإثبات */
+.ppalert { background: #fff7ed; border: 1px solid #fdba74; border-inline-start: 5px solid #ea580c; border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; color: #7c2d12; }
+.ppalert .pphead { font-weight: 700; margin-bottom: 4px; }
+.ppalert ul { margin: 0; padding-inline-start: 20px; font-size: 13px; }
+.ppalert .urgent { color: #b91c1c; }
+/* جدول تفاصيل الحالات */
+.details { margin-top: 18px; }
+.details h3 { margin: 0 0 8px; color: var(--teal); font-size: 16px; }
+.details .legend { margin-bottom: 8px; }
+table.dt { border-collapse: collapse; width: 100%; font-size: 13px; background: #fff; }
+table.dt th { background: #f4f8fb; color: var(--teal); text-align: start; padding: 6px 8px; border-bottom: 2px solid #dbe4ea; white-space: nowrap; }
+table.dt td { padding: 6px 8px; border-bottom: 1px solid #eef2f5; vertical-align: top; }
+table.dt .stchip { padding: 2px 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; }

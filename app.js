@@ -213,7 +213,7 @@ const balanceCls = (b) => !b ? 'bal none' : b.left <= 0 ? 'bal out' : b.left <= 
 const showsBalance = (e) => role() !== 'viewer' || e.email === S.me;
 function openBalanceDialog(email) {
   const e = S.employees.get(email), b = e && balanceOf(e); if (!b) return;
-  const rows = b.runs.map((r) => `<tr><td>${r.from === r.to ? r.from : `${r.from} → ${r.to}`}</td><td>${r.days}</td><td>${r.status === 'Vacation' ? 'مخصوم' : 'محجوز (Pending Proof)'}</td><td>${esc(r.sahls.join('، '))}</td></tr>`).join('');
+  const rows = b.runs.map((r) => `<tr><td>${r.from === r.to ? r.from : `${r.from} → ${r.to}`}</td><td>${datesBetween(r.from, r.to).length}</td><td>${r.status === 'Vacation' ? 'مخصوم' : 'محجوز (Pending Proof)'}</td><td>${esc(r.sahls.join('، '))}</td></tr>`).join('');
   openDialog(`<h3>إجازات ${esc(e.nameAr)} في ${esc(String(S.leave.year || LEAVE_YEAR))}</h3>
     <p>الرصيد ${b.ent} يوم · المخصوم ${b.used} · المحجوز ${b.reserved} · <b>المتبقي ${b.left}</b></p>
     ${b.runs.length ? `<table class="list"><thead><tr><th>التاريخ</th><th>الأيام</th><th>النوع</th><th>رقم سهل</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">ما سجل إجازات للحين.</p>'}
@@ -325,7 +325,7 @@ function legend() {
   const chips = STATUSES.filter((s) => !offStatuses().includes(s.key)).map((s) => `<button type="button" class="lg${f.has(s.key) ? ' on' : ''}" data-st="${esc(s.key)}" style="background:${s.color};color:${s.fg}" title="اضغط لعرض اللي عندهم ${esc(s.key)} بس">${s.key} – ${s.ar}</button>`).join('');
   return `<div class="legend">${chips}
     <button type="button" class="lg${f.has('AUTO') ? ' on' : ''}" data-st="AUTO" style="box-shadow:inset 0 0 0 2px #dc2626" title="اضغط لعرض اللي تحوّلت حالتهم تلقائياً بس">تحوّلت Unexcused تلقائياً</button>
-    ${f.size ? '<button type="button" class="lgclear" id="lgClear">إلغاء الفلتر ✕</button>' : ''}</div>`;
+    ${f.size ? '<button type="button" class="lgclear">إلغاء الفلتر ✕</button>' : ''}</div>`;
 }
 function empsOf(sheet) {
   return [...S.employees.values()].filter((e) => e.sheet === sheet && e.active !== false).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -394,6 +394,77 @@ function cellHtml(e, k) {
   return `<td class="${cls}" style="${style}" title="${esc(title)}" data-emp="${esc(e.email)}" data-date="${k}">${esc(txt)}</td>`;
 }
 
+// ---------------- تنبيه Pending Proof + جدول تفاصيل الحالات ----------------
+function fmtD(k) { return `${DAY_EN[dayOfWeek(k)]} ${+k.slice(8)}/${+k.slice(5, 7)}`; }
+function tsKey(ts) { const d = ts?.toDate ? ts.toDate() : ts ? new Date(ts) : null; return d ? todayRiyadh(d) : ''; }
+// أيام العمل الباقية من اليوم لين آخر يوم للإثبات (اليوم نفسه محسوب)
+function workdaysLeft(deadlineKey) {
+  const t = todayRiyadh(), hs = holidaySet(); if (!deadlineKey || deadlineKey < t) return 0;
+  return datesBetween(t, deadlineKey).filter((k) => isWorkday(k, hs)).length;
+}
+// يجمع الأيام المتتالية لنفس الموظف ونفس الحالة ونفس التفاصيل (العطل بينها ما تقطعها)
+function recRuns(recs) {
+  const hs = holidaySet(), by = new Map();
+  for (const r of recs) by.set(r.empId, [...(by.get(r.empId) || []), r]);
+  const runs = [];
+  for (const [, list] of by) {
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    let cur = null;
+    for (const r of list) {
+      const sig = [r.st, r.auto, r.sahl || '', r.reason || '', r.taskRequest || '', r.fromTime || '', r.toTime || '', tsKey(r.proofDeadline)].join('|');
+      const gapOk = cur && cur.sig === sig && datesBetween(addDays(cur.to, 1), addDays(r.date, -1)).every((k) => !isWorkday(k, hs) && !list.some((x) => x.date === k));
+      if (gapOk) { cur.to = r.date; cur.days++; } else { cur = { ...r, sig, from: r.date, to: r.date, days: 1 }; runs.push(cur); }
+    }
+  }
+  return runs;
+}
+function detailText(r) {
+  if (r.auto) return `تحوّلت Unexcused تلقائياً (انتهت مهلة الإثبات ${tsKey(r.proofDeadline)})`;
+  const tm = r.fromTime ? `من ${r.fromTime} إلى ${r.toTime}` : '';
+  switch (r.st) {
+    case 'Task': return `الطلب: ${r.taskRequest || '—'}${tm ? ' – ' + tm : ''}`;
+    case 'Excuse': return `السبب: ${r.reason || '—'}${tm ? ' – ' + tm : ''}`;
+    case 'Vacation': case 'Sick Leave': return `رقم سهل: ${r.sahl || '—'}`;
+    case 'Pending Proof': { const dk = tsKey(r.proofDeadline), n = workdaysLeft(dk); return dk ? `آخر موعد للإثبات ${dk} – باقي ${n} ${n === 1 ? 'يوم عمل' : 'أيام عمل'}` : 'بانتظار رقم سهل'; }
+    default: return r.reason || r.taskRequest || r.sahl || '';
+  }
+}
+// الخانات المسجلة (غير Active) في الأقسام المعروضة للشهر المختار
+function monthRecs(sheets, anyMonth = false) {
+  const out = [];
+  for (const r of S.recs.values()) {
+    const e = S.employees.get(r.empId);
+    if (!e || e.active === false || !sheets.includes(e.sheet) || (!anyMonth && !r.date.startsWith(S.month))) continue;
+    const eff = effective(r); if (!eff || eff.status === 'Active') continue;
+    out.push({ ...r, st: eff.status, auto: eff.auto, e });
+  }
+  return out;
+}
+function pendingAlertHtml(sheets) {
+  if (role() === 'viewer') return '';
+  const runs = recRuns(monthRecs(sheets, true).filter((r) => r.st === 'Pending Proof' && canEdit(r.e.group)));
+  if (!runs.length) return '';
+  runs.sort((a, b) => tsKey(a.proofDeadline).localeCompare(tsKey(b.proofDeadline)));
+  const people = new Set(runs.map((r) => r.empId)).size;
+  const items = runs.map((r) => {
+    const dk = tsKey(r.proofDeadline), n = workdaysLeft(dk);
+    return `<li><b>${esc(r.e.nameAr)}</b> (${esc(r.e.sheet)}) – ${r.from === r.to ? fmtD(r.from) : `${fmtD(r.from)} إلى ${fmtD(r.to)}`} – ${n <= 1 ? '<b class="urgent">آخر يوم للإثبات اليوم</b>' : `باقي ${n} أيام عمل (لين ${dk})`}</li>`;
+  }).join('');
+  return `<div class="ppalert"><div class="pphead">⚠ عندك ${people} ${people === 1 ? 'موظف' : 'موظفين'} بانتظار الإثبات (Pending Proof). إذا ما انضاف رقم سهل قبل الموعد تتحول Unexcused.</div><ul>${items}</ul></div>`;
+}
+function detailsTableHtml(sheets) {
+  const f = stFilter();
+  let runs = recRuns(monthRecs(sheets));
+  if (f.size) runs = runs.filter((r) => f.has(r.st) || (r.auto && f.has('AUTO')));
+  runs.sort((a, b) => a.from.localeCompare(b.from) || a.e.nameAr.localeCompare(b.e.nameAr, 'ar'));
+  const rows = runs.map((r) => { const si = statusInfo(r.st); return `<tr><td>${esc(r.e.nameAr)}</td><td>${esc(r.e.sheet)}</td><td>${esc(jobRole(r.e))}</td>
+    <td>${r.from === r.to ? fmtD(r.from) : `${fmtD(r.from)} → ${fmtD(r.to)}`}</td><td>${datesBetween(r.from, r.to).length}</td>
+    <td><span class="stchip" style="background:${si.color};color:${si.fg}">${esc(r.st)}</span></td><td>${esc(detailText(r))}</td></tr>`; }).join('');
+  return `<div class="details"><h3>تفاصيل الحالات المسجلة في الشهر</h3>${legend()}
+    <div class="gridwrap"><table class="dt"><thead><tr><th>الموظف</th><th>القسم</th><th>Role</th><th>التاريخ</th><th>الأيام</th><th>الحالة</th><th>التفاصيل</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="7" class="muted">${f.size ? 'ما فيه حالات بالفلتر المختار.' : 'ما فيه حالات مسجلة غير Active في هذا الشهر.'}</td></tr>`}</tbody></table></div></div>`;
+}
+
 // ---------------- شاشة الشهر ----------------
 const DAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function renderMonth(v) {
@@ -421,12 +492,13 @@ function renderMonth(v) {
       body += '</tr>';
     }
   }
-  v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
+  v.innerHTML = `${pendingAlertHtml(sheets)}<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
     <span class="sp"></span>${legend()}</div>
     <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th><th class="jrole">Role</th>${balHead}${head}</tr></thead><tbody>${body}</tbody></table></div>
-    ${fOn && !shown ? '<p class="muted" style="padding:12px">ما فيه أحد عنده الحالة المختارة في هذا الشهر.</p>' : ''}`;
+    ${fOn && !shown ? '<p class="muted" style="padding:12px">ما فيه أحد عنده الحالة المختارة في هذا الشهر.</p>' : ''}
+    ${detailsTableHtml(sheets)}`;
   v.querySelectorAll('.legend .lg').forEach((b) => (b.onclick = () => { const f = stFilter(), k = b.dataset.st; f.has(k) ? f.delete(k) : f.add(k); render(); }));
-  if ($('lgClear')) $('lgClear').onclick = () => { stFilter().clear(); render(); };
+  v.querySelectorAll('.legend .lgclear').forEach((b) => (b.onclick = () => { stFilter().clear(); render(); }));
   $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeMonth(); };
   $('sSel').onchange = (ev) => { S.section = ev.target.value; render(); };
   v.querySelectorAll('td.cell.can').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date)));
