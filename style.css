@@ -156,3 +156,12 @@ table.covset input { width: 70px; }
 .okalert { background: #ecfdf5; border-color: #86efac; border-inline-start-color: #16a34a; color: #14532d; }
 .grid td.shift.flex { color: #475569; font-size: 12px; }
 td.shift.rq { cursor: pointer; outline: 1px dashed #94a3b8; outline-offset: -3px; }
+/* العطل الرسمية والتكليف ورمضان */
+.grid td.cell.asg { cursor: pointer; }
+.grid td.cell.asg:hover { outline: 2px solid #3730a3; outline-offset: -2px; }
+.grid td.cell.asgrq { cursor: pointer; outline: 1px dashed #6366f1; outline-offset: -3px; }
+td.shift.ram, th.shift.ram { background: #fef3c7; }
+.asgdays label { display: block; margin: 4px 0; }
+.card.wide { grid-column: 1 / -1; }
+table.list.evs input[type=date] { width: 9.5em; }
+table.list.evs td.acts button { margin: 0 2px; white-space: nowrap; }

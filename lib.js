@@ -1,5 +1,5 @@
 // دوال التواريخ والحالات – بدون Firebase عشان تنفحص لحالها
-import { STATUSES, WEEKEND, PROOF_WORKDAYS } from './defaults.js';
+import { STATUSES, AUTO_STATUSES, WEEKEND, PROOF_WORKDAYS, ASSIGN_OPEN_DAYS, ASSIGN_LOCK_DAYS } from './defaults.js';
 
 export const pad = (n) => String(n).padStart(2, '0');
 export const toKey = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
@@ -38,7 +38,7 @@ export function endOfDayRiyadh(k) {
   return new Date(fromKey(k).getTime() + (24 * 3600 - 1) * 1000 - 3 * 3600 * 1000);
 }
 
-export const statusInfo = (key) => STATUSES.find((s) => s.key === key);
+export const statusInfo = (key) => STATUSES.find((s) => s.key === key) || AUTO_STATUSES.find((s) => s.key === key);
 
 // الحالة الفعلية: Pending Proof بعد انتهاء المهلة بدون رقم = Unexcused تلقائياً
 export function effective(rec, now = new Date()) {
@@ -96,4 +96,69 @@ export function leaveUsage(days, holidaySet, year) {
   let used = 0, reserved = 0;
   for (const r of runs) { r.days = datesBetween(r.from, r.to).length; if (r.status === 'Vacation') used += r.days; else reserved += r.days; }
   return { used, reserved, runs };
+}
+
+// ---------------- المناسبات (العطل ورمضان) ----------------
+const DATE_RE = /^20[0-9]{2}-[01][0-9]-[0-3][0-9]$/;
+// قائمة العطل يوم بيوم (للحسابات القديمة: أيام العمل، مهلة الإثبات، القفل)
+export function eventsToHolidays(events) {
+  const out = [];
+  for (const ev of events || []) {
+    if (ev.kind !== 'holiday' || !ev.from || !ev.to) continue;
+    for (const k of datesBetween(ev.from, ev.to)) out.push({ date: k, name: ev.name + (ev.expected ? ' (متوقع)' : '') });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+// نافذة التكليف لكل عطلة: تفتح قبلها بأسبوعين وتنقفل قبلها بثلاثة أيام. days = عدد أيام العطلة
+export function assignWindows(events) {
+  const w = {};
+  for (const ev of events || []) {
+    if (ev.kind !== 'holiday' || !ev.from || !ev.to) continue;
+    w[ev.id] = { open: addDays(ev.from, -ASSIGN_OPEN_DAYS), lock: addDays(ev.from, -ASSIGN_LOCK_DAYS), days: datesBetween(ev.from, ev.to).length };
+  }
+  return w;
+}
+// المناسبة اللي فيها اليوم + رقم اليوم فيها (1، 2، ...)
+export function eventAt(k, events, kind = 'holiday') {
+  const ev = (events || []).find((e) => e.kind === kind && e.from <= k && k <= e.to);
+  return ev ? { ev, n: datesBetween(ev.from, k).length } : null;
+}
+// العطل القديمة (قائمة أيام) → مناسبات: الأيام المتتالية بنفس الاسم تصير عطلة وحدة
+export function holidaysToEvents(holidays) {
+  const out = [];
+  for (const h of [...(holidays || [])].sort((a, b) => a.date.localeCompare(b.date))) {
+    const expected = /\(متوقع\)/.test(h.name || ''), name = String(h.name || 'عطلة').replace(/\s*\(متوقع\)\s*/, '').trim();
+    const last = out[out.length - 1];
+    if (last && last.name === name && addDays(last.to, 1) === h.date) { last.to = h.date; continue; }
+    out.push({ id: `h-${h.date}`, name, kind: 'holiday', from: h.date, to: h.date, expected });
+  }
+  return out;
+}
+// فحص المناسبات قبل الحفظ
+export function validateEvents(events) {
+  const errs = [], ids = new Set(), hol = [];
+  for (const ev of events) {
+    const nm = ev.name || '(بدون اسم)';
+    if (!String(ev.name || '').trim()) errs.push('كل مناسبة تحتاج اسم.');
+    if (!['holiday', 'ramadan'].includes(ev.kind)) errs.push(`نوع «${nm}» غير معروف.`);
+    if (!DATE_RE.test(ev.from || '') || !DATE_RE.test(ev.to || '')) { errs.push(`«${nm}»: حدد من وإلى.`); continue; }
+    if (ev.to < ev.from) errs.push(`«${nm}»: آخر يوم قبل أول يوم.`);
+    if (datesBetween(ev.from, ev.to).length > (ev.kind === 'ramadan' ? 31 : 20)) errs.push(`«${nm}»: المدة طويلة.`);
+    if (ids.has(ev.id)) errs.push(`«${nm}» مكررة.`); ids.add(ev.id);
+    if (ev.kind === 'holiday') hol.push(ev);
+  }
+  hol.sort((a, b) => a.from.localeCompare(b.from));
+  for (let i = 1; i < hol.length; i++) if (hol[i].from <= hol[i - 1].to) errs.push(`«${hol[i - 1].name}» و«${hol[i].name}» متداخلة.`);
+  return errs;
+}
+// تقديم أو تأخير مناسبة يوم بعد الرؤية. العيد اللي بعد رمضان مباشرة: آخر يوم رمضان يمشي معه.
+// رمضان: يتحرك أول يوم بس (آخره يحدده العيد)
+export function shiftEvent(events, id, delta) {
+  const list = events.map((e) => ({ ...e })), ev = list.find((e) => e.id === id);
+  if (!ev) return list;
+  if (ev.kind === 'ramadan') { ev.from = addDays(ev.from, delta); return list; }
+  const ram = list.find((e) => e.kind === 'ramadan' && addDays(e.to, 1) === ev.from);
+  ev.from = addDays(ev.from, delta); ev.to = addDays(ev.to, delta);
+  if (ram) ram.to = addDays(ram.to, delta);
+  return list;
 }

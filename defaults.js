@@ -13,6 +13,12 @@ export const STATUSES = [
   { key: 'Off',           ar: 'خارج الجدول',          color: '#e5e7eb', fg: '#374151', needs: '' },
 ];
 
+// حالات تلقائية (ما يختارها أحد من القائمة): العطلة الرسمية للكل، والتكليف لمن أسنده القائد بيوم العيد
+export const AUTO_STATUSES = [
+  { key: 'Holiday',  ar: 'عطلة رسمية', color: '#e0e7ff', fg: '#3730a3', needs: 'auto' },
+  { key: 'Assigned', ar: 'تكليف',      color: '#a5b4fc', fg: '#1e1b4b', needs: 'auto' },
+];
+
 // حالات موقفة مؤقتاً من البداية (الأدمن يشغلها من صفحة الإدارة)
 export const OFF_STATUSES = ['Online'];
 
@@ -45,6 +51,19 @@ export const HOLIDAYS = [
   { date: '2027-05-18', name: 'يوم عرفة وعيد الأضحى (متوقع)' },
   { date: '2027-09-23', name: 'اليوم الوطني' },
 ];
+
+// المناسبات: العطل الرسمية (kind: holiday) ورمضان (kind: ramadan). الهجرية بتواريخ أم القرى المتوقعة (expected)
+// والأدمن يقدّم أو يأخر يوم بعد إعلان الرؤية. id ثابت عشان التكليف (برقم يوم العيد) يمشي مع التاريخ
+export const EVENTS = [
+  { id: 'founding-2027', name: 'يوم التأسيس',          kind: 'holiday', from: '2027-02-22', to: '2027-02-22', expected: false },
+  { id: 'ramadan-1448',  name: 'رمضان',                kind: 'ramadan', from: '2027-02-08', to: '2027-03-08', expected: true },
+  { id: 'fitr-1448',     name: 'عيد الفطر',            kind: 'holiday', from: '2027-03-09', to: '2027-03-12', expected: true },
+  { id: 'adha-1448',     name: 'يوم عرفة وعيد الأضحى', kind: 'holiday', from: '2027-05-15', to: '2027-05-18', expected: true },
+  { id: 'national-2027', name: 'اليوم الوطني',         kind: 'holiday', from: '2027-09-23', to: '2027-09-23', expected: false },
+];
+// التكليف يفتح قبل أول يوم بالعطلة بأسبوعين، وينقفل قبله بثلاثة أيام (بعدها بطلب تعديل)
+export const ASSIGN_OPEN_DAYS = 14;
+export const ASSIGN_LOCK_DAYS = 3;
 
 // ترتيب الأقسام كما في الملف (QA و CI منفصلين)
 export const SECTION_ORDER = ['CR', 'MG - SR', 'DT - MR', 'QC', 'QA', 'CI', 'Performance', 'Support'];

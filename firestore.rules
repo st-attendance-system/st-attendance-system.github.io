@@ -229,6 +229,52 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ---------- تكليف العطل: مستند لكل قسم assign/{القسم}  { a: { 'email|المناسبة|رقم اليوم': true/false } } ----------
+    // التكليف برقم يوم العيد (يمشي مع التاريخ لو تقدمت العطلة أو تأخرت). النافذة في config/calendar.assignWin:
+    // { المناسبة: { open, lock, days } } تفتح قبل العطلة بأسبوعين وتنقفل قبلها بثلاثة أيام
+    function assignOk(sheet, key, a) {
+      let parts = key.split('[|]');
+      let w = cal().get('assignWin', {}).get(parts[1], null);
+      return parts.size() == 3
+        && empGroup(parts[0]) == sheet
+        && w != null
+        && todayKey() >= w.open && todayKey() < w.lock
+        && parts[2].matches('^[1-9][0-9]?$') && int(parts[2]) <= w.days
+        && a.get(key, null) is bool;
+    }
+    // حساب الإدارة يطبّق طلب تعديل تكليف وافق عليه هو للتو (التكليف مقفل)
+    function assignReqApplies(sheet) {
+      let d = request.resource.data;
+      return role() == 'manager'
+        && d.get('req', '') is string && d.get('req', '').matches('^[A-Za-z0-9]{10,40}$')
+        && d.cells is list && d.cells.size() == 1
+        && d.a.diff(resource.data.a).affectedKeys().hasOnly(d.cells)
+        && assignReqDocApplies(getAfter(/databases/$(database)/documents/reqs/$(d.req)).data, sheet, d.cells[0].split('[|]'), d.a.get(d.cells[0], null));
+    }
+    function assignReqDocApplies(r, sheet, parts, val) {
+      return r.get('kind', '') == 'assign' && r.state == 'approved' && r.decidedBy == me()
+        && request.time < r.decidedAt + duration.value(30, 'm')
+        && parts.size() == 3 && parts[0] == r.empId && parts[1] == r.event
+        && empGroup(r.empId) == sheet
+        && val is bool && r.assign.get(parts[2], null) == val;
+    }
+    match /assign/{sheet} {
+      allow read: if canSee(sheet);
+      allow create: if isAdmin() && stamped() && logged()
+        && request.resource.data.keys().hasOnly(['a', 'cells', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.a == {};
+      allow update: if stamped() && logged()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['a', 'cells', 'req', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && request.resource.data.a is map
+        && (isAdmin()
+            || assignReqApplies(sheet)
+            || ((canEditGroup(sheet) || isLeaderOf(request.resource.data.cells[0].split('[|]')[0]))
+                && request.resource.data.cells is list && request.resource.data.cells.size() == 1
+                && request.resource.data.a.diff(resource.data.a).affectedKeys().hasOnly(request.resource.data.cells)
+                && assignOk(sheet, request.resource.data.cells[0], request.resource.data.a)));
+      allow delete: if false;
+    }
+
     // طلب تعديل حالة (أيام مقفلة)
     function statusReqOk(d) {
       return d.keys().hasOnly(['group', 'empId', 'dates', 'cells', 'status', 'lateReason', 'state', 'by', 'at', 'updatedBy', 'updatedAt', 'lastLogId'])
@@ -249,6 +295,14 @@ service cloud.firestore {
         && d.before is string && d.before.size() <= 40
         && d.shift != d.before;
     }
+    // طلب تعديل تكليف بعد قفله: { kind: 'assign', event, assign: { رقم اليوم: true/false }, before }
+    function assignReqOk(d) {
+      return d.keys().hasOnly(['kind', 'group', 'empId', 'event', 'assign', 'before', 'lateReason', 'state', 'by', 'at', 'updatedBy', 'updatedAt', 'lastLogId'])
+        && d.kind == 'assign'
+        && d.event is string && cal().get('assignWin', {}).get(d.event, null) != null
+        && d.assign is map && d.assign.size() >= 1 && d.assign.size() <= 20
+        && d.before is map;
+    }
     match /reqs/{reqId} {
       allow read: if seesAll() || (isUser() && role() in ['editor', 'head'] && resource.data.group in userDoc().data.groups);
       // المشرف ورئيس القسم يطلبون على أقسامهم
@@ -261,7 +315,7 @@ service cloud.firestore {
         && request.resource.data.by == me() && request.resource.data.at == request.time
         && request.resource.data.lateReason is string
         && request.resource.data.lateReason.size() >= 3 && request.resource.data.lateReason.size() <= 200
-        && (statusReqOk(request.resource.data) || shiftReqOk(request.resource.data))
+        && (statusReqOk(request.resource.data) || shiftReqOk(request.resource.data) || assignReqOk(request.resource.data))
         && stamped() && logged();
       // الأدمن والإدارة يوافقون أو يرفضون (الرفض بسبب إجباري)
       allow update: if seesAll() && resource.data.state == 'pending'
@@ -283,12 +337,12 @@ service cloud.firestore {
         && request.resource.data.by == me()
         && request.resource.data.at == request.time
         && ((isEditor()
-             && request.resource.data.kind in ['attendance', 'shift', 'request', 'employee', 'user', 'config']
-             && (request.resource.data.kind in ['attendance', 'shift', 'request'] || isAdmin()))
+             && request.resource.data.kind in ['attendance', 'shift', 'assign', 'request', 'employee', 'user', 'config']
+             && (request.resource.data.kind in ['attendance', 'shift', 'assign', 'request'] || isAdmin()))
             || (request.resource.data.kind == 'self' && request.resource.data.path == 'users/' + me()))
         && request.resource.data.path is string
         // السطر لازم يخص المستند اللي انكتب معه
-        && request.resource.data.path.matches('^(att|shifts|users|config|reqs)/[^/]+$')
+        && request.resource.data.path.matches('^(att|shifts|assign|users|config|reqs)/[^/]+$')
         && getAfter(path('/databases/' + database + '/documents/' + request.resource.data.path)).data.lastLogId == logId;
       allow update, delete: if false;
     }
