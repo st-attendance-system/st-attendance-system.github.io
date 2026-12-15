@@ -334,6 +334,14 @@ function isLeadRow(e) {
   const sec = S.sections[e.sheet] || {};
   return (sec.leads || []).includes(e.email) || (sec.supervisors || []).includes(e.email);
 }
+function isCoLead(e) { return /^co[\s-]*leader$/i.test(String(e.role || '').trim()); }
+function jobRole(e) {
+  const sec = S.sections[e.sheet] || {};
+  if ((sec.leads || []).includes(e.email)) return 'Leader';
+  if ((sec.supervisors || []).includes(e.email)) return 'Supervisor';
+  return isCoLead(e) ? 'Co-Leader' : (e.role || '');
+}
+function rowCls(e) { return isLeadRow(e) ? 'lead-row' : isCoLead(e) ? 'co-row' : ''; }
 function lockOf(k) { const l = S.locks.get(k); return l?.locked ? l : null; }
 // جدول كل فترة يفتح للقائد يوم 25 من الشهر اللي قبلها (نفس الحساب في firestore.rules)
 function openUntil() {
@@ -390,7 +398,7 @@ function renderMonth(v) {
   for (const sh of sheets) {
     body += sectionHeaderHtml(sh, cols.length + 3);
     for (const e of empsOf(sh)) {
-      body += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td class="name">${esc(e.nameAr)}</td><td class="jrole">${esc(e.role || '')}</td>`;
+      body += `<tr class="${rowCls(e)}"><td class="name">${esc(e.nameAr)}</td><td class="jrole">${esc(jobRole(e))}</td>`;
       if (showsBalance(e)) { const b = balanceOf(e); body += `<td class="${balanceCls(b)}" data-bal="${esc(e.email)}">${esc(balanceText(b))}</td>`; } else body += '<td class="bal none"></td>';
       for (const c of cols) {
         if (c.shift) body += `<td class="shift${canEdit(e.group) && shiftOpen(c.shift) ? ' can' : ''}" data-emp="${esc(e.email)}" data-period="${c.shift.key}">${esc(e.shifts?.[c.shift.key] || '')}</td>`;
@@ -562,7 +570,7 @@ function renderDay(v) {
       if (eff) counts[eff.status] = (counts[eff.status] || 0) + 1;
       const si = eff && statusInfo(eff.status);
       const canRow = canEdit(e.group) && isWorkday(k, hs) && isOpenDate(k) && (!closedFor(k) || autoCloseAllows(rec)) && (isAdmin() || !lockOf(k) || (lockOf(k).exceptPending && rec?.status === 'Pending Proof'));
-      rows += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}${canRow ? ' can' : ''}" ${canRow ? `data-emp="${esc(e.email)}"` : ''}><td>${esc(e.nameAr)} <span class="role">${esc(e.role)}</span></td><td>${esc(p ? e.shifts?.[p.key] || '' : '')}</td>
+      rows += `<tr class="${rowCls(e)}${canRow ? ' can' : ''}" ${canRow ? `data-emp="${esc(e.email)}"` : ''}><td>${esc(e.nameAr)} <span class="role">${esc(e.role)}</span></td><td>${esc(p ? e.shifts?.[p.key] || '' : '')}</td>
         <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${eff.status}${eff.auto ? ' (تلقائي)' : ''}</span>` : `<span class="muted">${holidayName(k) || 'عطلة نهاية الأسبوع'}</span>`}</td>
         <td class="muted">${esc([rec?.sahl && 'سهل ' + rec.sahl, rec?.fromTime && `${rec.fromTime}–${rec.toTime}`, rec?.reason, rec?.taskRequest].filter(Boolean).join(' · '))}</td></tr>`;
     }
@@ -620,7 +628,7 @@ function renderDist(v) {
       <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button></div>
     <div class="stats"><div>العدد<b>${rows.length}</b></div>${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الإيميل</th><th>Name</th><th>القسم</th><th>الفريق</th><th>الدور</th><th>الشفت</th><th>الحالة</th></tr></thead><tbody>
-    ${rows.map(({ e, st, auto, shift }) => { const si = statusInfo(st); return `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}</td><td>${esc(shift)}</td>
+    ${rows.map(({ e, st, auto, shift }) => { const si = statusInfo(st); return `<tr class="${rowCls(e)}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}</td><td>${esc(shift)}</td>
       <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(st)}${auto ? ' (تلقائي)' : ''}</span>` : esc(st)}</td></tr>`; }).join('')}</tbody></table>`;
   $('tDay').onchange = (ev) => { F.day = ev.target.value; loadDist(); };
   $('tRef').onclick = () => loadDist();
@@ -1053,6 +1061,7 @@ async function exportExcel(from, to) {
       fills.forEach((f, i) => { if (f) row.getCell(9 + i).fill = fill(f); });
       if (b && b.left <= 5) row.getCell(7).fill = fill(b.left <= 0 ? '#fecaca' : '#fde68a');
       if (isLeadRow(e)) row.getCell(1).font = { bold: true };
+      else if (isCoLead(e)) row.getCell(1).fill = fill('#e6e0f5');
     }
     ws.getColumn(1).width = 28; ws.getColumn(2).width = 26; ws.getColumn(3).width = 24;
     // سجل الإجازات: صف لكل فترة متصلة بنفس الحالة ورقم سهل

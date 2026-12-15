@@ -55,6 +55,7 @@ tr.sec th { background: var(--navy); color: #fff; text-align: right; padding: 8p
 tr.sec .t { font-weight: 700; font-size: 14px; }
 tr.sec .lead { color: #f3e3cf; margin-inline-start: 14px; }
 tr.lead-row td.name { background: #fbf6ef; font-weight: 600; }
+tr.co-row td.name, tr.co-row > td:first-child { background: #ece6f7; font-weight: 600; color: #4b3a78; }
 .role { font-size: 10px; color: var(--muted); margin-inline-start: 4px; }
 
 table.list { border-collapse: collapse; width: 100%; background: #fff; border-top: 3px solid var(--navy); }
