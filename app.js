@@ -91,6 +91,12 @@ $('changePw').onclick = () => {
   };
 };
 $('signOut').onclick = () => signOut(auth);
+// سطر التاريخ تحت العنوان (ميلادي · هجري) مثل صفحة التقارير
+try {
+  const now = new Date();
+  $('todayLine').textContent = now.toLocaleDateString('ar-SA-u-ca-gregory-nu-latn', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Riyadh' })
+    + ' · ' + now.toLocaleDateString('ar-SA-u-ca-islamic-umalqura-nu-latn', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Riyadh' });
+} catch (e) { /* المتصفح ما يدعم التقويم الهجري */ }
 
 onAuthStateChanged(auth, async (u) => {
   S.unsub.forEach((f) => f()); S.unsub = []; stopView();
@@ -159,7 +165,7 @@ function setView(v) {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v === 'month') subscribeMonth();
   else if (v === 'day') subscribeRange(S.day, S.day);
-  else if (v === 'dist') subscribeRange(S.dist.day, S.dist.day);
+  else if (v === 'dist') { loadDist(); return; }
   else if (v === 'coverage') subscribeRange(...monthEdges(S.month));
   else if (v === 'pending') subscribePending();
   render();
@@ -510,6 +516,17 @@ function distRows() {
   }
   return out;
 }
+// التوزيع يسحب الحضور مرة وحدة (لحظة الفتح أو زر تحديث) عشان القائمة ما تتغير وهم يوزعون
+async function loadDist() {
+  stopView(); S.recs = new Map(); S.dist.pulledAt = null; S.dist.loading = true; render();
+  try {
+    const m = S.dist.day.slice(0, 7);
+    const snap = await getDocs(query(collection(db, 'att'), where('month', '==', m)));
+    S.attDocs = new Map(snap.docs.map((d) => [d.id, d.data()]));
+    S.recs = expandAtt([...S.attDocs.values()]); S.dist.pulledAt = new Date();
+  } catch (e) { toast(friendlyError(e)); }
+  S.dist.loading = false; if (S.view === 'dist') render();
+}
 function renderDist(v) {
   if (!seesAll()) { v.innerHTML = ''; return; }
   const F = S.dist, k = F.day, all = [...S.employees.values()].filter((e) => e.active !== false);
@@ -521,14 +538,17 @@ function renderDist(v) {
       <select id="tSec">${opt(allSectionKeys(), F.section, 'كل الأقسام')}</select>
       <select id="tTeam">${opt(uniq((e) => e.team), F.team, 'كل الفرق')}</select>
       <select id="tRole">${opt(uniq((e) => e.role), F.role, 'كل الأدوار')}</select>
-      <input id="tQ" placeholder="بحث بالاسم أو الإيميل" value="${esc(F.q)}"><span class="sp"></span><button id="tXls" class="primary">تحميل Excel</button></div>
+      <input id="tQ" placeholder="بحث بالاسم أو الإيميل" value="${esc(F.q)}"><span class="sp"></span>
+      <span class="muted">${F.loading ? 'جاري السحب…' : F.pulledAt ? 'آخر سحب: ' + F.pulledAt.toLocaleTimeString('ar-SA-u-ca-gregory-nu-latn', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
+      <button id="tRef">تحديث</button><button id="tXls" class="primary">تحميل Excel</button></div>
     <div class="bar">الحالة: ${STATUSES.map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-dst="${esc(s.key)}" ${F.statuses.includes(s.key) ? 'checked' : ''}>${esc(s.key)}</label>`).join(' ')}
       <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button></div>
     <div class="stats"><div>العدد<b>${rows.length}</b></div>${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الإيميل</th><th>Name</th><th>القسم</th><th>الفريق</th><th>الدور</th><th>الشفت</th><th>الحالة</th></tr></thead><tbody>
     ${rows.map(({ e, st, auto, shift }) => { const si = statusInfo(st); return `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}</td><td>${esc(shift)}</td>
       <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(st)}${auto ? ' (تلقائي)' : ''}</span>` : esc(st)}</td></tr>`; }).join('')}</tbody></table>`;
-  $('tDay').onchange = (ev) => { F.day = ev.target.value; subscribeRange(F.day, F.day); };
+  $('tDay').onchange = (ev) => { F.day = ev.target.value; loadDist(); };
+  $('tRef').onclick = () => loadDist();
   $('tSec').onchange = (ev) => { F.section = ev.target.value; render(); };
   $('tTeam').onchange = (ev) => { F.team = ev.target.value; render(); };
   $('tRole').onchange = (ev) => { F.role = ev.target.value; render(); };
@@ -543,7 +563,7 @@ async function exportDist() {
   if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
   const rows = distRows(), wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
   const ws = wb.addWorksheet('Daily_View', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
-  ws.addRow(['التاريخ', S.dist.day]).font = { bold: true };
+  ws.addRow(['التاريخ', S.dist.day, 'وقت السحب', S.dist.pulledAt ? S.dist.pulledAt.toLocaleString('en-GB', { timeZone: 'Asia/Riyadh' }) : '']).font = { bold: true };
   ws.addRow(['Name', 'Email', 'Name Eng', 'Section', 'Team', 'Role', 'Shift on Date', 'Status on Date']).font = { bold: true };
   rows.forEach(({ e, st, shift }) => ws.addRow([e.nameAr, e.email, e.nameEn, e.sheet, e.team, e.role, shift, st]));
   ws.columns.forEach((c, i) => (c.width = [26, 28, 24, 12, 14, 12, 16, 16][i] || 14));

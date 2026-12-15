@@ -5,13 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>الحضور والإجازات</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap">
+  <link rel="icon" href="rer-logo.png">
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
 </head>
 <body>
   <header class="top">
-    <div class="brand">الحضور والإجازات</div>
-    <nav id="tabs" hidden>
+    <svg class="geo" viewBox="0 0 1000 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><polygon points="0,300 0,120 260,40 520,150 520,300" fill="#ffffff" opacity=".05"></polygon><polygon points="600,0 1000,0 1000,220 760,300 640,120" fill="#ffffff" opacity=".04"></polygon><polyline points="40,300 300,70 560,190 560,300" fill="none" stroke="#BC9975" stroke-opacity=".35" stroke-width="2"></polyline><polyline points="700,0 820,180 1000,120" fill="none" stroke="#ffffff" stroke-opacity=".15" stroke-width="2"></polyline></svg>
+    <div class="wrap">
+      <div class="headrow">
+        <div class="brand"><img src="rer-logo.png" alt="RER السجل العقاري" width="136"></div>
+        <div class="who"><span id="whoName"></span><button id="changePw" hidden>تغيير كلمة المرور</button><button id="signOut" hidden>خروج</button></div>
+      </div>
+      <h1>الحضور والإجازات</h1>
+      <p class="sub" id="todayLine"></p>
+    </div>
+  </header>
+  <div class="tabsbar"><nav id="tabs" class="wrap" hidden>
       <button data-view="month" class="on">الشهر</button>
       <button data-view="day">اليوم</button>
       <button data-view="dist" data-need="all">التوزيع اليوم</button>
@@ -20,11 +33,9 @@
       <button data-view="log" data-need="editor">سجل التغييرات</button>
       <button data-view="export" data-need="editor">تصدير Excel</button>
       <button data-view="admin" data-need="admin">الإدارة</button>
-    </nav>
-    <div class="who"><span id="whoName"></span> <button id="changePw" hidden>تغيير كلمة المرور</button> <button id="signOut" hidden>خروج</button></div>
-  </header>
+  </nav></div>
 
-  <main id="main">
+  <main id="main" class="wrap">
     <section id="signin" class="card narrow" hidden>
       <h2>تسجيل الدخول</h2>
       <form id="signinForm">
