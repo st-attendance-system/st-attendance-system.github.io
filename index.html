@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>الحضور والإجازات</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">الحضور والإجازات</div>
+    <nav id="tabs" hidden>
+      <button data-view="month" class="on">الشهر</button>
+      <button data-view="day">اليوم</button>
+      <button data-view="coverage">تغطية الإجازات</button>
+      <button data-view="pending">بانتظار الإثبات</button>
+      <button data-view="log" data-need="editor">سجل التغييرات</button>
+      <button data-view="admin" data-need="admin">الإدارة</button>
+    </nav>
+    <div class="who"><span id="whoName"></span> <button id="changePw" hidden>تغيير كلمة المرور</button> <button id="signOut" hidden>خروج</button></div>
+  </header>
+
+  <main id="main">
+    <section id="signin" class="card narrow" hidden>
+      <h2>تسجيل الدخول</h2>
+      <form id="signinForm">
+        <input id="email" type="email" placeholder="name@rer.sa" autocomplete="username" required>
+        <input id="password" type="password" placeholder="كلمة المرور" autocomplete="current-password" required>
+        <button id="signinBtn" class="primary">دخول</button>
+      </form>
+      <p class="muted">ما عندك حساب أو نسيت كلمة المرور؟ كلّم الأدمن.</p>
+      <p id="signinMsg" class="err"></p>
+    </section>
+    <section id="noaccess" class="card narrow" hidden>
+      <h2>ما عندك صلاحية</h2>
+      <p>سجلت دخول بإيميل <b id="noaccessEmail"></b> لكن ما له صلاحية على الصفحة. تواصل مع الأدمن.</p>
+    </section>
+    <section id="view" hidden></section>
+  </main>
+
+  <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+  <div id="toast" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

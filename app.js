@@ -1,0 +1,876 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {
+  getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, signInWithEmailAndPassword,
+  createUserWithEmailAndPassword, signOut, updatePassword, reauthenticateWithCredential, EmailAuthProvider,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  getFirestore, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, limit,
+  writeBatch, serverTimestamp, Timestamp, FieldPath,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { firebaseConfig, ALLOWED_EMAIL_DOMAIN } from './config.js';
+import { STATUSES, OFF_STATUSES, SHIFTS, PERIODS, HOLIDAYS, SECTION_ORDER, FIRST_MONTH, LAST_MONTH } from './defaults.js';
+// الحالات اللي أوقفها الأدمن (ما يختارها القادة)
+const offStatuses = () => S.calendar.offStatuses || [];
+import {
+  addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
+  statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek,
+} from './lib.js';
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+// ---------------- الحالة العامة ----------------
+const S = {
+  me: null, user: null, employees: new Map(), recs: new Map(), locks: new Map(), shiftDocs: new Map(),
+  calendar: { holidays: HOLIDAYS, periods: PERIODS, shifts: SHIFTS, offStatuses: OFF_STATUSES }, sections: {},
+  view: 'month', month: defaultMonth(), section: '', day: todayRiyadh(), unsub: [], viewUnsub: null,
+};
+function defaultMonth() {
+  const t = todayRiyadh().slice(0, 7);
+  return t < FIRST_MONTH ? FIRST_MONTH : t > LAST_MONTH ? LAST_MONTH : t;
+}
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const holidaySet = () => new Set(S.calendar.holidays.map((h) => h.date));
+const holidayName = (k) => (S.calendar.holidays.find((h) => h.date === k) || {}).name;
+const isAdmin = () => S.user?.role === 'admin';
+const canEdit = (group) => isAdmin() || (S.user?.role === 'editor' && (S.user.groups || []).includes(group));
+const sectionKeys = () => {
+  const keys = new Set([...SECTION_ORDER, ...Object.keys(S.sections)]);
+  for (const e of S.employees.values()) keys.add(e.sheet);
+  return [...keys].filter((k) => [...S.employees.values()].some((e) => e.sheet === k) || S.sections[k]);
+};
+function openDialog(html) { $('dlgForm').innerHTML = html; $('dlg').showModal(); }
+function toast(msg, ms = 3500) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms); }
+function friendlyError(e) {
+  if (e?.code === 'permission-denied') return 'ما عندك صلاحية لهذا التعديل (قسم ثاني، أو يوم مقفل، أو مهلة الإثبات انتهت).';
+  return 'صار خطأ: ' + (e?.message || e);
+}
+
+// ---------------- تسجيل الدخول (إيميل + كلمة مرور، بدون أي رسائل بريد) ----------------
+$('signinForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const email = $('email').value.trim().toLowerCase(), pw = $('password').value;
+  if (!email.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) { $('signinMsg').textContent = `استخدم إيميل @${ALLOWED_EMAIL_DOMAIN}`; return; }
+  $('signinBtn').disabled = true; $('signinMsg').textContent = '';
+  try { await signInWithEmailAndPassword(auth, email, pw); $('password').value = ''; }
+  catch (e) {
+    $('signinMsg').textContent = ['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email'].includes(e.code)
+      ? 'الإيميل أو كلمة المرور غلط. إذا نسيتها كلّم الأدمن.'
+      : e.code === 'auth/too-many-requests' ? 'محاولات كثيرة. انتظر شوي وجرب.' : friendlyError(e);
+  }
+  $('signinBtn').disabled = false;
+};
+// تغيير كلمة المرور لصاحب الحساب نفسه
+$('changePw').onclick = () => {
+  openDialog(`<h3>تغيير كلمة المرور</h3>
+    <label>كلمة المرور الحالية <input type="password" id="pwOld" autocomplete="current-password"></label>
+    <label>كلمة المرور الجديدة (8 خانات أو أكثر) <input type="password" id="pwNew" autocomplete="new-password"></label>
+    <label>أعد كتابتها <input type="password" id="pwNew2" autocomplete="new-password"></label>
+    <div class="bar"><button value="cancel">إلغاء</button><button id="pwGo" class="primary" value="">حفظ</button></div>`);
+  $('pwGo').onclick = async (ev) => {
+    ev.preventDefault();
+    const o = $('pwOld').value, n = $('pwNew').value;
+    if (n.length < 8) return toast('كلمة المرور الجديدة لازم 8 خانات أو أكثر');
+    if (n !== $('pwNew2').value) return toast('كلمتين المرور مو متطابقة');
+    try {
+      await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, o));
+      await updatePassword(auth.currentUser, n);
+      $('dlg').close(); toast('تغيّرت كلمة المرور');
+    } catch (e) { toast(e.code === 'auth/invalid-credential' || e.code === 'auth/wrong-password' ? 'كلمة المرور الحالية غلط' : friendlyError(e)); }
+  };
+};
+$('signOut').onclick = () => signOut(auth);
+
+onAuthStateChanged(auth, async (u) => {
+  S.unsub.forEach((f) => f()); S.unsub = []; stopView();
+  ['signin', 'noaccess', 'view'].forEach((id) => ($(id).hidden = true));
+  $('tabs').hidden = true; $('signOut').hidden = !u; $('changePw').hidden = !u; $('whoName').textContent = '';
+  if (!u) { $('signin').hidden = false; return; }
+  S.me = u.email.toLowerCase();
+  const ud = await getDoc(doc(db, 'users', S.me)).catch(() => null);
+  if (!ud?.exists() || !ud.data().active || ud.data().uid !== u.uid) { $('noaccessEmail').textContent = S.me; $('noaccess').hidden = false; return; }
+  S.user = ud.data();
+  if (S.user.mustChange) { forceChange(); return; }
+  $('whoName').textContent = `${S.me} · ${{ admin: 'أدمن', editor: 'تعديل الحالات', viewer: 'اطلاع' }[S.user.role]}`;
+  document.querySelectorAll('#tabs [data-need]').forEach((b) => {
+    b.hidden = b.dataset.need === 'admin' ? !isAdmin() : !(isAdmin() || S.user.role === 'editor');
+  });
+  $('tabs').hidden = false; $('view').hidden = false;
+  if (!S.section && S.user.role === 'editor' && S.user.groups?.length) S.section = S.user.groups[0];
+  startBaseListeners();
+});
+
+function startBaseListeners() {
+  // قائمة الموظفين كلها في مستند واحد، والشفتات مستند لكل قسم (قراءات قليلة = الخطة المجانية تكفي)
+  S.unsub.push(onSnapshot(doc(db, 'config', 'roster'), (d) => {
+    S.employees = new Map(Object.entries(d.exists() ? d.data().emps || {} : {})); mergeShifts(); render();
+  }));
+  S.unsub.push(onSnapshot(collection(db, 'shifts'), (snap) => {
+    S.shiftDocs = new Map(snap.docs.map((d) => [d.id, d.data().s || {}])); mergeShifts(); render();
+  }));
+  S.unsub.push(onSnapshot(doc(db, 'config', 'calendar'), (d) => { if (d.exists()) S.calendar = { ...S.calendar, ...d.data() }; render(); }));
+  S.unsub.push(onSnapshot(doc(db, 'config', 'sections'), (d) => { S.sections = d.exists() ? d.data().sections || {} : {}; render(); }));
+  S.unsub.push(onSnapshot(doc(db, 'config', 'locks'), (d) => { S.locks = new Map(Object.entries(d.exists() ? d.data().days || {} : {})); render(); }));
+  setView(S.view);
+}
+
+function mergeShifts() {
+  for (const e of S.employees.values()) e.shifts = {};
+  for (const sm of S.shiftDocs.values()) for (const [key, val] of Object.entries(sm)) {
+    const [email, pk] = key.split('|'); const e = S.employees.get(email); if (e && val) e.shifts[pk] = val;
+  }
+}
+
+// ---------------- التنقل ----------------
+document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+function stopView() { if (S.viewUnsub) { S.viewUnsub(); S.viewUnsub = null; } }
+function setView(v) {
+  S.view = v; stopView(); $('view').dataset.built = '';
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  if (v === 'month') subscribeMonth();
+  else if (v === 'day') subscribeRange(S.day, S.day);
+  else if (v === 'coverage') subscribeRange(...monthEdges(S.month));
+  else if (v === 'pending') subscribePending();
+  render();
+}
+function monthEdges(ym) { const d = monthDates(ym); return [d[0], d[d.length - 1]]; }
+const prevMonth = (ym) => addDays(ym + '-01', -1).slice(0, 7);
+function monthsBetween(from, to) {
+  const out = []; let m = from.slice(0, 7);
+  while (m <= to.slice(0, 7)) { out.push(m); m = addDays(m + '-28', 5).slice(0, 7); }
+  return out;
+}
+// مستند لكل قسم بالشهر: att/{القسم}_{YYYY-MM} فيه خانات الاستثناءات بس
+function expandAtt(docs) {
+  const recs = new Map();
+  for (const d of docs) {
+    for (const [key, cell] of Object.entries(d.c || {})) {
+      const [email, date] = key.split('|'), id = `${email}_${date}`;
+      const emp = S.employees.get(email);
+      // لو الموظف انتقل قسم، خانة قسمه الحالي هي المعتمدة
+      if (recs.has(id) && emp && emp.sheet !== d.sheet) continue;
+      recs.set(id, { ...cell, empId: email, date, sheet: d.sheet });
+    }
+  }
+  return recs;
+}
+function subscribeMonths(months) {
+  stopView(); S.recs = new Map();
+  const unsubs = [];
+  for (let i = 0; i < months.length; i += 10) {
+    const part = months.slice(i, i + 10), store = new Map();
+    unsubs.push(onSnapshot(query(collection(db, 'att'), where('month', 'in', part)), (snap) => {
+      S.attDocs = S.attDocs || new Map();
+      for (const k of [...S.attDocs.keys()]) if (part.includes(S.attDocs.get(k).month)) S.attDocs.delete(k);
+      snap.docs.forEach((d) => S.attDocs.set(d.id, d.data()));
+      S.recs = expandAtt([...S.attDocs.values()]); render();
+    }, (e) => toast(friendlyError(e))));
+  }
+  S.attDocs = new Map();
+  S.viewUnsub = () => unsubs.forEach((f) => f());
+}
+function subscribeRange(from, to) { subscribeMonths(monthsBetween(from, to)); }
+function subscribeMonth() { subscribeRange(...monthEdges(S.month)); }
+function subscribePending() {
+  const t = todayRiyadh().slice(0, 7);
+  subscribeMonths([...new Set([prevMonth(prevMonth(t)), prevMonth(t), t, S.month])]);
+}
+
+function render() {
+  const v = $('view'); if (v.hidden) return;
+  const fn = { month: renderMonth, day: renderDay, coverage: renderCoverage, pending: renderPending, log: renderLog, admin: renderAdmin }[S.view];
+  fn(v);
+}
+
+// ---------------- أدوات العرض ----------------
+function monthOptions() {
+  const out = []; let [y, m] = FIRST_MONTH.split('-').map(Number);
+  while (`${y}-${String(m).padStart(2, '0')}` <= LAST_MONTH) {
+    const k = `${y}-${String(m).padStart(2, '0')}`; out.push(`<option value="${k}" ${k === S.month ? 'selected' : ''}>${MONTH_AR[m - 1]} ${y}</option>`);
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  return out.join('');
+}
+function sectionOptions(withAll = true) {
+  return (withAll ? `<option value="">كل الأقسام</option>` : '') +
+    sectionKeys().map((k) => `<option value="${esc(k)}" ${k === S.section ? 'selected' : ''}>${esc(k)}</option>`).join('');
+}
+function legend() {
+  return `<div class="legend">${STATUSES.filter((s) => !offStatuses().includes(s.key)).map((s) => `<span style="background:${s.color};color:${s.fg}">${s.key} – ${s.ar}</span>`).join('')}
+    <span style="box-shadow:inset 0 0 0 2px #dc2626">تحوّلت Unexcused تلقائياً</span></div>`;
+}
+function empsOf(sheet) {
+  return [...S.employees.values()].filter((e) => e.sheet === sheet && e.active !== false).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+}
+function sectionHeaderHtml(sheet, colspan) {
+  const sec = S.sections[sheet] || {};
+  const nm = (email) => esc(S.employees.get(email)?.nameAr || email);
+  const leads = (sec.leads || []).map(nm).join('، ');
+  const sups = (sec.supervisors || []).map(nm).join('، ');
+  return `<tr class="sec"><th colspan="${colspan}"><span class="t">${esc(sheet)}${sec.title ? ' – ' + esc(sec.title) : ''}</span>
+    ${leads ? `<span class="lead">القائد: ${leads}</span>` : ''}${sups ? `<span class="lead">المشرف: ${sups}</span>` : ''}
+    <span class="lead">(${empsOf(sheet).length} موظف)</span></th></tr>`;
+}
+function isLeadRow(e) {
+  const sec = S.sections[e.sheet] || {};
+  return (sec.leads || []).includes(e.email) || (sec.supervisors || []).includes(e.email);
+}
+function lockOf(k) { const l = S.locks.get(k); return l?.locked ? l : null; }
+// جدول كل فترة يفتح للقائد يوم 25 من الشهر اللي قبلها (نفس الحساب في firestore.rules)
+function openUntil() {
+  const t = todayRiyadh(), k = +t.slice(8) >= 25 ? t.slice(0, 7) : prevMonth(t.slice(0, 7));
+  return (S.calendar.horizon || {})[k] || '';
+}
+const isOpenDate = (k) => isAdmin() || k <= openUntil();
+// الفترة القديمة تنقفل على القائد من بداية ثالث يوم عمل في الفترة الجديدة
+const closedFor = (k) => !isAdmin() && !!S.calendar.closes?.[k] && todayRiyadh() >= S.calendar.closes[k];
+// بعد القفل التلقائي: (all) كل الحالات تنقفل ما عدا Pending Proof لين مهلته، أو (leaves) الإجازة والمرضية بس
+const AUTO_CLOSE_SCOPE = 'all';
+function autoCloseAllows(rec, newStatus) {
+  if (AUTO_CLOSE_SCOPE === 'leaves') return !['Vacation', 'Sick Leave'].includes(rec?.status) && !['Vacation', 'Sick Leave'].includes(newStatus);
+  return rec?.status === 'Pending Proof' && !!rec.proofDeadline && new Date() <= rec.proofDeadline.toDate();
+}
+// الشفت ينقفل على القائد من أول يوم بالفترة
+const shiftOpen = (p) => isAdmin() || (p.from <= openUntil() && todayRiyadh() < p.from);
+// الحالة المعروضة: اليوم اللي ما له خانة = Active (الأصل الكل حاضر) في أيام العمل
+function effOf(e, k) {
+  const rec = S.recs.get(`${e.email}_${k}`);
+  if (rec) return effective(rec);
+  return isWorkday(k, holidaySet()) ? { status: 'Active', auto: false, dflt: true } : null;
+}
+function cellHtml(e, k) {
+  const id = `${e.email}_${k}`, rec = S.recs.get(id), eff = effOf(e, k);
+  const hol = holidayName(k), wk = isWeekend(k);
+  const can = canEdit(e.group) && isOpenDate(k) && (!closedFor(k) || autoCloseAllows(rec)) && (isAdmin() || !lockOf(k) || (lockOf(k).exceptPending && rec?.status === 'Pending Proof'));
+  let cls = 'cell' + (can ? ' can' : '') + (lockOf(k) ? ' locked' : '');
+  let style = '', txt = '', title = `${e.nameAr} – ${DAY_AR[dayOfWeek(k)]} ${k}`;
+  if (eff) {
+    const si = statusInfo(eff.status); style = `background:${si.color};color:${si.fg}`; txt = eff.status;
+    if (eff.auto) { cls += ' auto'; title += ' – تحوّلت Unexcused لانتهاء مهلة الإثبات'; }
+    if (rec?.sahl) title += ` – سهل: ${rec.sahl}`;
+    if (rec?.reason) title += ` – ${rec.reason}`;
+    if (rec?.taskRequest) title += ` – ${rec.taskRequest}`;
+    if (rec?.fromTime) title += ` (${rec.fromTime}–${rec.toTime})`;
+    if (eff.dflt) cls += ' dflt';
+  } else if (hol) { cls += ' hol'; txt = 'عطلة'; title += ' – ' + hol; }
+  else if (wk) { cls += ' wk'; txt = ''; }
+  return `<td class="${cls}" style="${style}" title="${esc(title)}" data-emp="${esc(e.email)}" data-date="${k}">${esc(txt)}</td>`;
+}
+
+// ---------------- شاشة الشهر ----------------
+function renderMonth(v) {
+  const dates = monthDates(S.month), periods = S.calendar.periods;
+  const sheets = S.section ? [S.section] : sectionKeys();
+  // عمود الشفت قبل أول يوم بالشهر وقبل بداية كل فترة جديدة (نفس الملف)
+  const cols = []; dates.forEach((k, i) => { const p = periodFor(k, periods); if (p && (i === 0 || p.from === k)) cols.push({ shift: p }); cols.push({ date: k }); });
+  const head = cols.map((c) => c.shift ? `<th class="shift">الشفت<br>${esc(c.shift.name)}</th>`
+    : `<th class="${holidayName(c.date) ? 'hol' : isWeekend(c.date) ? 'wk' : ''}">${DAY_AR[dayOfWeek(c.date)].slice(0, 3)}<br>${+c.date.slice(8)}</th>`).join('');
+  let body = '';
+  for (const sh of sheets) {
+    body += sectionHeaderHtml(sh, cols.length + 1);
+    for (const e of empsOf(sh)) {
+      body += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}"><td class="name">${esc(e.nameAr)}<span class="role">${esc(e.role)}</span></td>`;
+      for (const c of cols) {
+        if (c.shift) body += `<td class="shift${canEdit(e.group) && shiftOpen(c.shift) ? ' can' : ''}" data-emp="${esc(e.email)}" data-period="${c.shift.key}">${esc(e.shifts?.[c.shift.key] || '')}</td>`;
+        else body += cellHtml(e, c.date);
+      }
+      body += '</tr>';
+    }
+  }
+  v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><select id="sSel">${sectionOptions()}</select>
+    <span class="sp"></span>${legend()}</div>
+    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">الاسم</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeMonth(); };
+  $('sSel').onchange = (ev) => { S.section = ev.target.value; render(); };
+  v.querySelectorAll('td.cell.can').forEach((td) => (td.onclick = () => openStatusDialog(td.dataset.emp, td.dataset.date)));
+  v.querySelectorAll('td.shift.can').forEach((td) => (td.onclick = () => openShiftDialog(td.dataset.emp, td.dataset.period)));
+}
+
+// ---------------- الكتابة مع السجل ----------------
+const REC_FIELDS = ['status', 'sahl', 'fromTime', 'toTime', 'reason', 'taskRequest', 'proofDeadline'];
+function snapshotOf(rec) {
+  if (!rec) return null;
+  const o = {};
+  for (const f of REC_FIELDS) if (rec[f] != null && rec[f] !== '') o[f] = f === 'proofDeadline' && rec[f].toDate ? rec[f].toDate().toISOString() : rec[f];
+  return o;
+}
+function addLog(batch, { kind, path, group = '', empId = '', date = '', keys = [], before = null, after = null, note = '' }) {
+  const ref = doc(collection(db, 'logs'));
+  batch.set(ref, { kind, path, group, empId, date, keys, before, after, note, by: S.me, at: serverTimestamp() });
+  return ref.id;
+}
+// إنشاء مستندات (قسم/شهر) على دفعات صغيرة: قواعد Firestore تسمح بـ 20 قراءة تحقق لكل دفعة
+const CHUNK = 5;
+async function inChunks(items, build, size = CHUNK) {
+  for (let i = 0; i < items.length; i += size) {
+    const batch = writeBatch(db);
+    for (const it of items.slice(i, i + size)) await build(batch, it);
+    await batch.commit();
+  }
+}
+// قراءة خانة يوم من مستند القسم (لو مو محمّلة)
+async function getRec(empId, k) {
+  const id = `${empId}_${k}`;
+  if (S.recs.has(id)) return S.recs.get(id);
+  const emp = S.employees.get(empId); if (!emp) return null;
+  const did = `${emp.sheet}_${k.slice(0, 7)}`;
+  const d = S.attDocs?.get(did) || (await getDoc(doc(db, 'att', did)).then((x) => x.exists() ? x.data() : null).catch(() => null));
+  const cell = d?.c?.[`${empId}|${k}`];
+  return cell ? { ...cell, empId, date: k, sheet: emp.sheet } : null;
+}
+async function prevWorkdayRec(empId, k) {
+  const hs = holidaySet(); let p = addDays(k, -1), guard = 0;
+  while (!isWorkday(p, hs) && guard++ < 20) p = addDays(p, -1);
+  return getRec(empId, p);
+}
+// كتابة خانات في مستند القسم: كل دفعة شهر واحد وحد أقصى 7 خانات + سطر واحد في السجل
+// خانة وحدة بكل كتابة: قواعد Firestore لها حد بحجم الفحص لكل طلب
+const CELLS_PER_WRITE = 1;
+async function writeCells(sheet, entries, note) {
+  const byMonth = new Map();
+  for (const en of entries) { const m = en.date.slice(0, 7); byMonth.set(m, [...(byMonth.get(m) || []), en]); }
+  for (const [month, list] of byMonth) {
+    for (let i = 0; i < list.length; i += CELLS_PER_WRITE) {
+      const part = list.slice(i, i + CELLS_PER_WRITE), batch = writeBatch(db);
+      const keys = part.map((en) => `${en.email}|${en.date}`);
+      const emails = [...new Set(part.map((en) => en.email))];
+      const before = {}, after = {};
+      part.forEach((en, j) => { before[keys[j]] = snapshotOf(en.before); after[keys[j]] = snapshotOf(en.cell); });
+      const lastLogId = addLog(batch, { kind: 'attendance', path: `att/${sheet}_${month}`, group: sheet, empId: emails.length === 1 ? emails[0] : '', date: part[0].date, keys, before, after, note });
+      const args = [];
+      part.forEach((en, j) => args.push(new FieldPath('c', keys[j]), en.cell));
+      args.push('cells', keys, 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
+      batch.update(doc(db, 'att', `${sheet}_${month}`), ...args);
+      await batch.commit();
+    }
+  }
+}
+
+async function saveStatus(emp, dates, status, f, note = '') {
+  const hs = holidaySet();
+  let deadline = null;
+  if (status === 'Pending Proof') {
+    // المهلة تبدأ من أول يوم غياب: إذا اليوم اللي قبله Pending Proof نكمل على نفس المهلة
+    const prev = await prevWorkdayRec(emp.email, dates[0]);
+    deadline = prev?.status === 'Pending Proof' && prev.proofDeadline ? prev.proofDeadline
+      : Timestamp.fromDate(endOfDayRiyadh(proofDeadlineKey(dates[0], hs)));
+  }
+  const cell = { status };
+  if (['Vacation', 'Sick Leave'].includes(status)) cell.sahl = f.sahl.trim();
+  if (status === 'Excuse') Object.assign(cell, { fromTime: f.fromTime, toTime: f.toTime, reason: f.reason.trim() });
+  if (status === 'Task') Object.assign(cell, { fromTime: f.fromTime, toTime: f.toTime, taskRequest: f.taskRequest.trim() });
+  if (status === 'Pending Proof') cell.proofDeadline = deadline;
+  const entries = [];
+  for (const k of dates) entries.push({ email: emp.email, date: k, cell, before: await getRec(emp.email, k) });
+  await writeCells(emp.sheet, entries, note || (dates.length > 1 ? `من ${dates[0]} إلى ${dates[dates.length - 1]}` : ''));
+}
+
+// ---------------- نافذة تعديل الحالة ----------------
+async function openStatusDialog(empId, k) {
+  const emp = S.employees.get(empId), rec = await getRec(empId, k), eff = effective(rec);
+  const dlg = $('dlg'), form = $('dlgForm');
+  const cur = rec?.status || 'Active';
+  const opts = STATUSES.filter((s) => (s.needs !== 'admin' || isAdmin()) && (!offStatuses().includes(s.key) || isAdmin() || s.key === cur))
+    .map((s) => `<option value="${s.key}" ${cur === s.key ? 'selected' : ''}>${s.key} – ${s.ar}${offStatuses().includes(s.key) ? ' (موقفة)' : ''}</option>`).join('');
+  form.innerHTML = `<h3>${esc(emp.nameAr)}</h3><div class="muted">${DAY_AR[dayOfWeek(k)]} ${k}${eff?.auto ? ' – <b style="color:#b91c1c">تحوّلت Unexcused (انتهت المهلة)</b>' : ''}</div>
+    ${rec?.status === 'Pending Proof' && rec.proofDeadline ? `<div class="muted">آخر موعد للإثبات: ${rec.proofDeadline.toDate().toLocaleDateString('ar-SA-u-ca-gregory')}</div>` : ''}
+    <label>الحالة<select name="status">${opts}</select></label>
+    <label data-f="sahl">رقم طلب «سهل»<input name="sahl" value="${esc(rec?.sahl || '')}"></label>
+    <div class="row" data-f="time"><label>من<input type="time" name="fromTime" value="${esc(rec?.fromTime || '')}"></label><label>إلى<input type="time" name="toTime" value="${esc(rec?.toTime || '')}"></label></div>
+    <label data-f="reason">السبب<input name="reason" value="${esc(rec?.reason || '')}"></label>
+    <label data-f="task">الطلب<input name="taskRequest" value="${esc(rec?.taskRequest || '')}"></label>
+    <label>تطبيق لين تاريخ (اختياري، أيام العمل فقط)<input type="date" name="to" min="${k}"></label>
+    <div class="err" id="dlgErr"></div>
+    <div class="row"><button value="cancel" formnovalidate>إلغاء</button><button id="dlgSave" class="primary" value="save">حفظ</button></div>`;
+  const sync = () => {
+    const st = form.status.value, need = statusInfo(st).needs;
+    form.querySelector('[data-f=sahl]').hidden = need !== 'sahl';
+    form.querySelector('[data-f=time]').hidden = !['excuse', 'task'].includes(need);
+    form.querySelector('[data-f=reason]').hidden = need !== 'excuse';
+    form.querySelector('[data-f=task]').hidden = need !== 'task';
+  };
+  form.status.onchange = sync; sync();
+  $('dlgSave').onclick = async (ev) => {
+    ev.preventDefault();
+    const st = form.status.value;
+    const f = { sahl: form.sahl.value, fromTime: form.fromTime.value, toTime: form.toTime.value, reason: form.reason.value, taskRequest: form.taskRequest.value };
+    const errs = validate(st, f, isAdmin());
+    const to = form.to.value;
+    let dates = [k];
+    if (to && to > k) dates = datesBetween(k, to).filter((d) => isWorkday(d, holidaySet()));
+    if (!isAdmin() && dates.some((d) => d > openUntil())) errs.push(`جدول الفترة الجاية ما فتح للحين. تقدر تعدل لين ${openUntil()}.`);
+    if (dates.some((d) => closedFor(d) && !autoCloseAllows(rec, st))) errs.push('الفترة هذي انقفلت (بداية ثالث يوم عمل من الفترة الجديدة). التعديل عند الأدمن.');
+    if (dates.length > 200) errs.push('المدة طويلة، قسّمها.');
+    if (!isAdmin() && offStatuses().includes(st)) errs.push(`حالة ${st} موقفة حالياً من الأدمن، اختر حالة ثانية.`);
+    if (errs.length) { $('dlgErr').innerHTML = errs.map(esc).join('<br>'); return; }
+    $('dlgSave').disabled = true;
+    try { await saveStatus(emp, dates, st, f); dlg.close(); toast('انحفظ'); if (S.view === 'pending') subscribePending(); }
+    catch (e) { $('dlgErr').textContent = friendlyError(e); $('dlgSave').disabled = false; }
+  };
+  dlg.showModal();
+}
+
+async function openShiftDialog(empId, periodKey) {
+  const emp = S.employees.get(empId), p = S.calendar.periods.find((x) => x.key === periodKey);
+  const form = $('dlgForm'), cur = emp.shifts?.[periodKey] || '';
+  form.innerHTML = `<h3>شفت ${esc(emp.nameAr)}</h3><div class="muted">فترة ${esc(p.name)}: ${p.from} إلى ${p.to}</div>
+    <label>الشفت<select name="shift"><option value=""></option>${S.calendar.shifts.map((s) => `<option ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+    <div class="err" id="dlgErr"></div><div class="row"><button value="cancel">إلغاء</button><button id="dlgSave" class="primary">حفظ</button></div>`;
+  $('dlgSave').onclick = async (ev) => {
+    ev.preventDefault();
+    const val = form.shift.value, batch = writeBatch(db);
+    const key = `${empId}|${periodKey}`;
+    const lastLogId = addLog(batch, { kind: 'shift', path: `shifts/${emp.sheet}`, group: emp.sheet, empId, date: p.from, keys: [key], before: { shift: cur }, after: { shift: val }, note: `فترة ${p.name}` });
+    batch.update(doc(db, 'shifts', emp.sheet), new FieldPath('s', key), val, 'cells', [key], 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
+    try { await batch.commit(); $('dlg').close(); toast('انحفظ'); } catch (e) { $('dlgErr').textContent = friendlyError(e); }
+  };
+  $('dlg').showModal();
+}
+
+// ---------------- شاشة اليوم ----------------
+function renderDay(v) {
+  const k = S.day, hs = holidaySet(), p = periodFor(k, S.calendar.periods);
+  let counts = {}, rows = '';
+  for (const sh of sectionKeys()) {
+    const emps = empsOf(sh); if (!emps.length) continue;
+    rows += `<tr class="sec"><th colspan="4" style="background:var(--navy);color:#fff">${esc(sh)} ${S.sections[sh]?.title ? '– ' + esc(S.sections[sh].title) : ''}</th></tr>`;
+    for (const e of emps) {
+      const rec = S.recs.get(`${e.email}_${k}`), eff = effOf(e, k);
+      if (eff) counts[eff.status] = (counts[eff.status] || 0) + 1;
+      const si = eff && statusInfo(eff.status);
+      const canRow = canEdit(e.group) && isWorkday(k, hs) && isOpenDate(k) && (!closedFor(k) || autoCloseAllows(rec)) && (isAdmin() || !lockOf(k) || (lockOf(k).exceptPending && rec?.status === 'Pending Proof'));
+      rows += `<tr class="${isLeadRow(e) ? 'lead-row' : ''}${canRow ? ' can' : ''}" ${canRow ? `data-emp="${esc(e.email)}"` : ''}><td>${esc(e.nameAr)} <span class="role">${esc(e.role)}</span></td><td>${esc(p ? e.shifts?.[p.key] || '' : '')}</td>
+        <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${eff.status}${eff.auto ? ' (تلقائي)' : ''}</span>` : `<span class="muted">${holidayName(k) || 'عطلة نهاية الأسبوع'}</span>`}</td>
+        <td class="muted">${esc([rec?.sahl && 'سهل ' + rec.sahl, rec?.fromTime && `${rec.fromTime}–${rec.toTime}`, rec?.reason, rec?.taskRequest].filter(Boolean).join(' · '))}</td></tr>`;
+    }
+  }
+  const leaves = (counts['Vacation'] || 0) + (counts['Sick Leave'] || 0);
+  v.innerHTML = `<div class="bar"><input type="date" id="dSel" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b><span class="sp"></span></div>
+    <div class="stats"><div>الإجازات<b>${leaves}</b></div><div>Pending Proof<b>${counts['Pending Proof'] || 0}</b></div><div>Unexcused<b>${counts['Unexcused'] || 0}</b></div><div>حاضر<b>${(counts['Active'] || 0) + (counts['Online'] || 0)}</b></div></div>
+    <table class="list"><thead><tr><th>الاسم</th><th>الشفت</th><th>الحالة</th><th>تفاصيل</th></tr></thead><tbody>${rows}</tbody></table>`;
+  $('dSel').onchange = (ev) => { S.day = ev.target.value; subscribeRange(S.day, S.day); };
+  v.querySelectorAll('tr[data-emp]').forEach((tr) => (tr.onclick = () => openStatusDialog(tr.dataset.emp, k)));
+}
+
+// ---------------- تغطية الإجازات ----------------
+function renderCoverage(v) {
+  const dates = monthDates(S.month), absent = ['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'];
+  const head = dates.map((k) => `<th class="${holidayName(k) ? 'hol' : isWeekend(k) ? 'wk' : ''}">${+k.slice(8)}</th>`).join('');
+  const total = Object.fromEntries(dates.map((k) => [k, 0]));
+  let body = '';
+  for (const sh of sectionKeys()) {
+    const emps = empsOf(sh); if (!emps.length) continue;
+    body += `<tr><td class="name">${esc(sh)} <span class="role">${emps.length}</span></td>`;
+    for (const k of dates) {
+      const n = emps.filter((e) => absent.includes(effOf(e, k)?.status)).length;
+      total[k] += n;
+      const pct = n / emps.length, bg = n === 0 ? '' : pct >= 0.25 ? '#fecaca' : pct >= 0.15 ? '#fed7aa' : '#fef3c7';
+      body += `<td style="background:${bg}">${n || ''}</td>`;
+    }
+    body += '</tr>';
+  }
+  body += `<tr><td class="name"><b>الإجمالي</b></td>${dates.map((k) => `<td><b>${total[k] || ''}</b></td>`).join('')}</tr>`;
+  v.innerHTML = `<div class="bar"><select id="mSel">${monthOptions()}</select><span class="muted">عدد الغائبين (إجازة، مرضية، بانتظار الإثبات، غير مبرر) لكل قسم في كل يوم</span></div>
+    <div class="gridwrap"><table class="grid"><thead><tr><th class="name">القسم</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  $('mSel').onchange = (ev) => { S.month = ev.target.value; subscribeRange(...monthEdges(S.month)); };
+}
+
+// ---------------- بانتظار الإثبات ----------------
+function renderPending(v) {
+  const now = new Date();
+  const list = [...S.recs.values()].filter((r) => r.status === 'Pending Proof').map((r) => ({ r, e: S.employees.get(r.empId), dl: r.proofDeadline?.toDate() }))
+    .filter((x) => x.e).sort((a, b) => (a.dl - b.dl) || a.r.date.localeCompare(b.r.date));
+  const expired = list.filter((x) => x.dl && now > x.dl);
+  v.innerHTML = `<div class="bar"><b>${list.length}</b> يوم بانتظار الإثبات، منها <b style="color:#b91c1c">${expired.length}</b> انتهت مهلتها وتظهر Unexcused تلقائياً.
+    <span class="sp"></span>${isAdmin() && expired.length ? `<button id="settle" class="danger">ثبّت تحويل المنتهية (${expired.length}) إلى Unexcused</button>` : ''}</div>
+    <table class="list"><thead><tr><th>الاسم</th><th>القسم</th><th>يوم الغياب</th><th>آخر موعد للإثبات</th><th>الوضع</th></tr></thead><tbody>
+    ${list.map((x) => `<tr><td>${esc(x.e.nameAr)}</td><td>${esc(x.e.sheet)}</td><td>${DAY_AR[dayOfWeek(x.r.date)]} ${x.r.date}</td>
+      <td>${x.dl ? x.dl.toLocaleDateString('ar-SA-u-ca-gregory', { weekday: 'long', day: 'numeric', month: 'long' }) : ''}</td>
+      <td>${x.dl && now > x.dl ? '<span class="pill" style="background:#fecaca">انتهت – Unexcused</span>' : '<span class="pill" style="background:#fed7aa">ضمن المهلة</span>'}
+      ${canEdit(x.e.group) && !(x.dl && now > x.dl && !isAdmin()) ? ` <button data-emp="${esc(x.r.empId)}" data-date="${x.r.date}">تحديث</button>` : ''}</td></tr>`).join('')}
+    </tbody></table>`;
+  v.querySelectorAll('button[data-emp]').forEach((b) => (b.onclick = () => openStatusDialog(b.dataset.emp, b.dataset.date)));
+  if ($('settle')) $('settle').onclick = async () => {
+    if (!confirm(`تحويل ${expired.length} يوم إلى Unexcused مع تسجيلها في السجل؟`)) return;
+    try {
+      const bySheet = new Map();
+      for (const x of expired) bySheet.set(x.e.sheet, [...(bySheet.get(x.e.sheet) || []), { email: x.r.empId, date: x.r.date, cell: { status: 'Unexcused' }, before: x.r }]);
+      for (const [sheet, entries] of bySheet) await writeCells(sheet, entries, 'انتهت مهلة الإثبات');
+      toast('تم التحويل');
+    } catch (e) { toast(friendlyError(e)); }
+  };
+}
+
+// ---------------- سجل التغييرات ----------------
+async function renderLog(v) {
+  if (v.dataset.built === 'log') return; v.dataset.built = 'log';
+  v.innerHTML = '<p class="muted">جاري التحميل…</p>';
+  try {
+    const q = isAdmin() ? query(collection(db, 'logs'), orderBy('at', 'desc'), limit(300))
+      : query(collection(db, 'logs'), where('group', 'in', (S.user.groups || []).slice(0, 10)), orderBy('at', 'desc'), limit(300));
+    const snap = await getDocs(q);
+    const one = (o) => o == null ? 'Active (الأصل)' : typeof o !== 'object' ? String(o) : o.toDate ? o.toDate().toISOString().slice(0, 16) : Object.entries(o).map(([a, b]) => `${a}: ${one(b)}`).join(' · ');
+    const nameOf = (key) => { const [em, d] = key.split('|'); return `${S.employees.get(em)?.nameAr || em} ${d || ''}`; };
+    // يرجع HTML جاهز (كل نص منظّف)
+    const fmt = (o, keys) => keys?.length ? keys.map((k) => esc(`${nameOf(k)}: ${one(o?.[k] ?? null)}`)).join('<br>') : o ? esc(one(o)) : '—';
+    v.innerHTML = `<p class="muted">آخر 300 تغيير. السجل ما يتعدل ولا ينحذف.</p><table class="list"><thead><tr><th>الوقت</th><th>بواسطة</th><th>النوع</th><th>الموظف</th><th>اليوم</th><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead><tbody>
+      ${snap.docs.map((d) => { const l = d.data(); return `<tr><td>${l.at?.toDate().toLocaleString('ar-SA-u-ca-gregory') || ''}</td><td>${esc(l.by)}</td><td>${esc(l.kind)}</td>
+        <td>${esc(S.employees.get(l.empId)?.nameAr || l.empId || l.path)}</td><td>${esc(l.date)}</td><td>${fmt(l.before, l.keys)}</td><td>${fmt(l.after, l.keys)}</td><td>${esc(l.note)}</td></tr>`; }).join('')}</tbody></table>`;
+  } catch (e) { v.innerHTML = `<p class="err">${esc(friendlyError(e))}</p>`; }
+}
+
+// ---------------- الإدارة ----------------
+async function renderAdmin(v) {
+  if (!isAdmin()) { v.innerHTML = ''; return; }
+  if (v.dataset.built === 'admin' + S.employees.size) return; // لا نعيد البناء مع كل تحديث
+  const users = (await getDocs(collection(db, 'users'))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const secs = sectionKeys();
+  v.innerHTML = `<div class="cols">
+   <div class="card"><h3>الصلاحيات</h3>
+    <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (للحساب الجديد فقط)" autocomplete="off"><select id="uRole"><option value="viewer">اطلاع</option><option value="editor">تعديل الحالات</option><option value="admin">أدمن</option></select></div>
+    <div class="bar">${secs.map((s) => `<label><input type="checkbox" class="uGrp" value="${esc(s)}"> ${esc(s)}</label>`).join(' ')}</div>
+    <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
+    <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
+    <p class="muted">القادة والمشرفين في القائمة ياخذون "تعديل الحالات" على أقسامهم، والباقي "اطلاع". كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
+    <table class="list"><thead><tr><th>الإيميل</th><th>النوع</th><th>الأقسام</th><th></th></tr></thead><tbody>
+    ${users.map((u) => `<tr><td>${esc(u.id)}${u.uid ? '' : ' <span class="muted">(بدون حساب دخول)</span>'}</td><td>${esc(u.role)}</td><td>${esc((u.groups || []).join('، '))}</td><td>${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`} <button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`).join('')}</tbody></table>
+   </div>
+   <div class="card"><h3>الإقفال (للتقييم الشهري)</h3>
+    <div class="bar">من <input type="date" id="lFrom"> إلى <input type="date" id="lTo"></div>
+    <label><input type="checkbox" id="lExc"> استثناء حالات Pending Proof (القائد يقدر يحدّثها لين تنتهي مهلتها)</label>
+    <div class="bar"><button id="lLock" class="primary">اقفل الفترة</button><button id="lUnlock">افتح الفترة</button></div>
+    <p class="muted">الأيام المقفلة: ${[...S.locks.entries()].filter(([, l]) => l.locked).length}</p>
+    <h3>تصدير Excel</h3>
+    <div class="bar">من <input type="date" id="xFrom"> إلى <input type="date" id="xTo"><button id="xGo" class="primary">صدّر</button></div>
+   </div>
+   <div class="card"><h3>الموظفين</h3>
+    <div class="bar"><input id="eAr" placeholder="الاسم"><input id="eEn" placeholder="Name"><input id="eEmail" type="email" placeholder="الإيميل"></div>
+    <div class="bar"><input id="eTeam" placeholder="الفريق"><input id="eRole" placeholder="role"><select id="eSheet">${secs.map((s) => `<option>${esc(s)}</option>`).join('')}</select><button id="eAdd" class="primary">إضافة</button></div>
+    <details><summary>كل الموظفين (${S.employees.size})</summary><table class="list"><tbody>
+    ${[...S.employees.values()].sort((a, b) => a.sheet.localeCompare(b.sheet) || (a.order ?? 0) - (b.order ?? 0)).map((e) => `<tr style="${e.active === false ? 'opacity:.5' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td>
+      <td><select data-move="${esc(e.email)}">${secs.map((s) => `<option ${s === e.sheet ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
+      <td>${e.active === false ? `<button data-eon="${esc(e.email)}">إظهار</button>` : `<button data-eoff="${esc(e.email)}">حذف (إخفاء)</button>`}</td></tr>`).join('')}</tbody></table></details>
+   </div>
+   <div class="card"><h3>الحالات المتاحة للقادة</h3>
+    <p class="muted">شِل الصح عن الحالة عشان توقفها مؤقتاً. الأيام المسجلة عليها قبل تبقى مثل ما هي، والأدمن يقدر يستخدمها دايماً.</p>
+    <div class="bar">${STATUSES.filter((s) => !['Active', 'Unexcused'].includes(s.key)).map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-st="${esc(s.key)}" ${offStatuses().includes(s.key) ? '' : 'checked'}>${esc(s.key)} – ${esc(s.ar)}</label>`).join(' ')}</div>
+    <button id="stSave">حفظ الحالات</button>
+   </div>
+   <div class="card"><h3>العطل الرسمية</h3>
+    <textarea id="hTxt" rows="8">${esc(S.calendar.holidays.map((h) => `${h.date} ${h.name}`).join('\n'))}</textarea>
+    <button id="hSave">حفظ العطل</button>
+    <h3 style="margin-top:16px">استيراد الموظفين (أول مرة)</h3>
+    <p class="muted">اختر ملف employees-2027.json من جهازك. الموظف الموجود ما ينكتب فوقه.</p>
+    <input type="file" id="impFile" accept=".json"><button id="impGo">استيراد</button>
+    <p class="muted">لو أضفت قسم جديد: <button id="ensGo">جهّز الجداول الناقصة</button></p>
+   </div></div>`;
+  v.dataset.built = 'admin' + S.employees.size;
+  const reb = () => { v.dataset.built = ''; render(); };
+
+  const saveUser = async (id, data, note) => {
+    const batch = writeBatch(db);
+    const lastLogId = addLog(batch, { kind: 'user', path: `users/${id}`, before: users.find((u) => u.id === id) ? { role: users.find((u) => u.id === id).role, groups: (users.find((u) => u.id === id).groups || []).join(','), active: users.find((u) => u.id === id).active } : null, after: { role: data.role, groups: data.groups.join(','), active: data.active }, note });
+    batch.set(doc(db, 'users', id), { ...data, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+    await batch.commit();
+  };
+  // إنشاء حساب دخول لشخص ثاني بدون ما يطلع الأدمن من حسابه (تطبيق ثانوي في الذاكرة فقط)
+  const createLogin = async (email, pw) => {
+    const app2 = initializeApp(firebaseConfig, 'creator-' + Date.now());
+    const auth2 = initializeAuth(app2, { persistence: inMemoryPersistence });
+    try { const cred = await createUserWithEmailAndPassword(auth2, email, pw); return cred.user.uid; }
+    finally { await signOut(auth2).catch(() => {}); }
+  };
+  const createErr = (e, email) => e?.code === 'auth/email-already-in-use'
+    ? `${email} له حساب دخول من قبل. لو تبي تعطيه كلمة مرور جديدة: احذفه من Firebase ← Authentication ← Users، وبعدين احفظه هنا مع كلمة مرور.`
+    : e?.code === 'auth/weak-password' ? 'كلمة المرور لازم 8 خانات أو أكثر' : friendlyError(e);
+  const newAccount = async (id, empNo, role, groups, note) => {
+    // كلمة أول دخول = RER + الرقم الوظيفي (Firebase يحتاج 6 خانات أو أكثر)
+    const uid = await createLogin(id, 'RER' + String(empNo).replace(/^RER/i, ''));
+    await saveUser(id, { role, groups, active: true, uid, mustChange: true }, note);
+  };
+  $('uSave').onclick = async () => {
+    const id = $('uEmail').value.trim().toLowerCase(); if (!id.includes('@')) return toast('اكتب الإيميل');
+    const groups = [...v.querySelectorAll('.uGrp:checked')].map((c) => c.value);
+    if ($('uRole').value === 'editor' && !groups.length) return toast('اختر القسم اللي يعدل عليه');
+    if (!id.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) return toast(`الإيميل لازم يكون @${ALLOWED_EMAIL_DOMAIN}`);
+    const old = users.find((u) => u.id === id), empNo = $('uPw').value.trim();
+    if (!old?.uid && !empNo) return toast('حساب جديد: اكتب الرقم الوظيفي');
+    if (empNo && !/^\d{3,10}$/.test(empNo)) return toast('الرقم الوظيفي لازم يكون أرقام بس');
+    try {
+      if (empNo) await newAccount(id, empNo, $('uRole').value, groups, 'حفظ صلاحية + حساب دخول');
+      else await saveUser(id, { role: $('uRole').value, groups, active: true, uid: old.uid, mustChange: !!old.mustChange }, 'حفظ صلاحية');
+      $('uPw').value = ''; toast(empNo ? 'انحفظ. أول دخول: إيميله + RER ورقمه الوظيفي، والصفحة تطلب منه يغيرها.' : 'انحفظ', 6000); reb();
+    } catch (e) { toast(createErr(e, id), 9000); }
+  };
+  v.querySelectorAll('[data-uedit]').forEach((b) => (b.onclick = () => {
+    const u = users.find((x) => x.id === b.dataset.uedit); $('uEmail').value = u.id; $('uRole').value = u.role;
+    v.querySelectorAll('.uGrp').forEach((c) => (c.checked = (u.groups || []).includes(c.value)));
+  }));
+  v.querySelectorAll('[data-uoff],[data-uon]').forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.uoff || b.dataset.uon, u = users.find((x) => x.id === id);
+    if (id === S.me) return toast('ما تقدر توقف حسابك');
+    try { await saveUser(id, { role: u.role, groups: u.groups || [], active: !!b.dataset.uon, uid: u.uid || '', mustChange: !!u.mustChange }, b.dataset.uon ? 'تفعيل' : 'إيقاف'); reb(); } catch (e) { toast(friendlyError(e)); }
+  }));
+  $('uFile').onchange = async () => {
+    const file = $('uFile').files[0]; if (!file) return;
+    let rows; try { rows = await readAccountsFile(file); } catch (e) { $('uFile').value = ''; return toast(String(e.message || e), 9000); }
+    const leadGroups = new Map();
+    for (const [sh, sec] of Object.entries(S.sections)) for (const em of [...(sec.leads || []), ...(sec.supervisors || [])]) leadGroups.set(em, [...(leadGroups.get(em) || []), sh]);
+    const todo = rows.filter((r) => !users.some((u) => u.id === r.email && u.uid));
+    const skipped = rows.length - todo.length;
+    if (!todo.length) { $('uFile').value = ''; return toast('كل اللي في الملف لهم حسابات من قبل'); }
+    const nEd = todo.filter((r) => leadGroups.has(r.email)).length;
+    if (!confirm(`إنشاء ${todo.length} حساب: ${nEd} تعديل حالات (قادة ومشرفين) و ${todo.length - nEd} اطلاع؟${skipped ? `\n(${skipped} لهم حسابات من قبل وما راح يتغيرون)` : ''}`)) { $('uFile').value = ''; return; }
+    const done = [], failed = [];
+    for (const r of todo) {
+      if (!r.email.endsWith('@' + ALLOWED_EMAIL_DOMAIN)) { failed.push(`${r.email}: مو إيميل @${ALLOWED_EMAIL_DOMAIN}`); continue; }
+      if (!/^\d{3,10}$/.test(r.empNo)) { failed.push(`${r.email}: الرقم الوظيفي مو أرقام`); continue; }
+      const g = leadGroups.get(r.email);
+      try { await newAccount(r.email, r.empNo, g ? 'editor' : 'viewer', g || [], 'إنشاء حساب من ملف'); done.push(r.email); }
+      catch (e) { failed.push(`${r.email}: ${createErr(e, r.email)}`); }
+    }
+    $('uFile').value = '';
+    openDialog(`<h3>إنشاء الحسابات</h3><p>انضاف ${done.length} حساب. أول دخول: الإيميل + RER والرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
+      ${failed.length ? `<p class="err">ما انضافوا (${failed.length}):<br>${failed.map(esc).join('<br>')}</p>` : ''}
+      <div class="bar"><button value="ok" class="primary">تم</button></div>`);
+    reb();
+  };
+
+  const lockRange = async (locked) => {
+    const from = $('lFrom').value, to = $('lTo').value; if (!from || !to || to < from) return toast('حدد الفترة');
+    const dates = datesBetween(from, to); if (!confirm(`${locked ? 'إقفال' : 'فتح'} ${dates.length} يوم؟`)) return;
+    try {
+      const days = Object.fromEntries(S.locks);
+      for (const k of dates) days[k] = { locked, exceptPending: locked && $('lExc').checked };
+      const batch = writeBatch(db);
+      const lastLogId = addLog(batch, { kind: 'config', path: 'config/locks', date: from, after: { from, to, locked, exceptPending: $('lExc').checked }, note: locked ? 'إقفال فترة' : 'فتح فترة' });
+      batch.set(doc(db, 'config', 'locks'), { days, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+      await batch.commit();
+      toast('تم'); reb();
+    } catch (e) { toast(friendlyError(e)); }
+  };
+  $('lLock').onclick = () => lockRange(true); $('lUnlock').onclick = () => lockRange(false);
+  $('xGo').onclick = () => exportExcel($('xFrom').value, $('xTo').value);
+
+  // الموظفين كلهم في config/roster، نعدل موظف واحد بالمستند
+  const writeEmp = async (e, before, note) => {
+    const batch = writeBatch(db), rec = { ...e }; delete rec.shifts;
+    const lastLogId = addLog(batch, { kind: 'employee', path: 'config/roster', group: e.group, empId: e.email, before, after: { sheet: e.sheet, active: e.active }, note });
+    batch.update(doc(db, 'config', 'roster'), new FieldPath('emps', e.email), rec, 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
+    await batch.commit();
+    if (before?.sheet || !before) await ensureDocs([e.sheet]);
+  };
+  $('eAdd').onclick = async () => {
+    const email = $('eEmail').value.trim().toLowerCase();
+    if (!email.includes('@') || !$('eAr').value.trim()) return toast('الاسم والإيميل مطلوبة');
+    if (S.employees.has(email)) return toast('الإيميل موجود');
+    const sheet = $('eSheet').value;
+    try { await writeEmp({ email, nameAr: $('eAr').value.trim(), nameEn: $('eEn').value.trim(), team: $('eTeam').value.trim(), role: $('eRole').value.trim(), sheet, group: sheet, order: 900 + S.employees.size, active: true }, null, 'إضافة موظف'); toast('انضاف'); reb(); } catch (err) { toast(friendlyError(err)); }
+  };
+  v.querySelectorAll('[data-eoff],[data-eon]').forEach((b) => (b.onclick = async () => {
+    const e = { ...S.employees.get(b.dataset.eoff || b.dataset.eon) };
+    if (b.dataset.eoff && !confirm(`إخفاء ${e.nameAr}؟ سجله القديم يبقى محفوظ.`)) return;
+    const before = { active: e.active }; e.active = !!b.dataset.eon;
+    try { await writeEmp(e, before, e.active ? 'إظهار موظف' : 'حذف (إخفاء) موظف'); reb(); } catch (err) { toast(friendlyError(err)); }
+  }));
+  v.querySelectorAll('[data-move]').forEach((s) => (s.onchange = async () => {
+    const e = { ...S.employees.get(s.dataset.move) };
+    const before = { sheet: e.sheet }; e.sheet = s.value; e.group = s.value;
+    if (!confirm(`نقل ${e.nameAr} إلى ${s.value}؟`)) { s.value = before.sheet; return; }
+    try { await writeEmp(e, before, 'نقل قسم'); reb(); } catch (err) { toast(friendlyError(err)); }
+  }));
+
+  $('stSave').onclick = async () => {
+    const off = [...v.querySelectorAll('input[data-st]')].filter((c) => !c.checked).map((c) => c.dataset.st);
+    const batch = writeBatch(db);
+    const lastLogId = addLog(batch, { kind: 'config', path: 'config/calendar', before: { offStatuses: offStatuses().join(',') }, after: { offStatuses: off.join(',') }, note: 'إيقاف/تشغيل حالات' });
+    batch.set(doc(db, 'config', 'calendar'), { offStatuses: off, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId }, { merge: true });
+    try { await batch.commit(); toast(off.length ? `موقفة: ${off.join('، ')}` : 'كل الحالات شغالة'); } catch (e) { toast(friendlyError(e)); }
+  };
+  $('hSave').onclick = async () => {
+    const holidays = $('hTxt').value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => ({ date: l.slice(0, 10), name: l.slice(11).trim() }));
+    if (holidays.some((h) => !/^\d{4}-\d{2}-\d{2}$/.test(h.date))) return toast('كل سطر: التاريخ YYYY-MM-DD ثم الاسم');
+    const batch = writeBatch(db);
+    const lastLogId = addLog(batch, { kind: 'config', path: 'config/calendar', before: { holidays: S.calendar.holidays.map((h) => h.date).join(',') }, after: { holidays: holidays.map((h) => h.date).join(',') } });
+    batch.set(doc(db, 'config', 'calendar'), { holidays, periods: S.calendar.periods, shifts: S.calendar.shifts, ...calendarRules(S.calendar.periods, holidays), updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId }, { merge: true });
+    try { await batch.commit(); toast('انحفظت العطل'); } catch (e) { toast(friendlyError(e)); }
+  };
+  $('impGo').onclick = async () => {
+    const file = $('impFile').files[0]; if (!file) return toast('اختر الملف');
+    let data; try { data = JSON.parse(await file.text()); } catch { return toast('الملف مو JSON صحيح'); }
+    const fresh = (data.employees || []).filter((e) => !S.employees.has(e.email));
+    if (!confirm(`استيراد ${fresh.length} موظف جديد + أسماء القادة والمشرفين لكل قسم؟`)) return;
+    try {
+      toast('جاري الاستيراد…', 20000);
+      const emps = Object.fromEntries([...S.employees.entries()].map(([k, e]) => { const r = { ...e }; delete r.shifts; return [k, r]; }));
+      for (const e of fresh) emps[e.email] = { email: e.email, nameAr: e.nameAr || '', nameEn: e.nameEn || '', team: e.team || '', role: e.role || '', sheet: e.sheet, group: e.group || e.sheet, order: e.order ?? 999, active: true };
+      const batch = writeBatch(db);
+      const l0 = addLog(batch, { kind: 'employee', path: 'config/roster', after: { added: fresh.length, total: Object.keys(emps).length }, note: 'استيراد من ملف 2027' });
+      batch.set(doc(db, 'config', 'roster'), { emps, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId: l0 });
+      const l1 = addLog(batch, { kind: 'config', path: 'config/sections', after: { sections: Object.keys(data.sections || {}).join(',') }, note: 'استيراد' });
+      batch.set(doc(db, 'config', 'sections'), { sections: data.sections || {}, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId: l1 });
+      if (!(await getDoc(doc(db, 'config', 'locks'))).exists()) {
+        const l3 = addLog(batch, { kind: 'config', path: 'config/locks', after: { days: 0 }, note: 'تهيئة الإقفال' });
+        batch.set(doc(db, 'config', 'locks'), { days: {}, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId: l3 });
+      }
+      if (!(await getDoc(doc(db, 'config', 'calendar'))).exists()) {
+        const l2 = addLog(batch, { kind: 'config', path: 'config/calendar', after: { holidays: HOLIDAYS.length }, note: 'القيم الافتراضية' });
+        batch.set(doc(db, 'config', 'calendar'), { holidays: HOLIDAYS, periods: PERIODS, shifts: SHIFTS, offStatuses: OFF_STATUSES, ...calendarRules(PERIODS, HOLIDAYS), updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId: l2 });
+      }
+      await batch.commit();
+      const n = await ensureDocs([...new Set(Object.values(emps).map((e) => e.sheet).concat(Object.keys(data.sections || {})))]);
+      toast(`تم استيراد ${fresh.length} موظف وتجهيز ${n} جدول`, 6000); reb();
+    } catch (e) { toast(friendlyError(e)); }
+  };
+  $('ensGo').onclick = async () => {
+    try { const n = await ensureDocs(sectionKeys()); toast(n ? `انضاف ${n} جدول ناقص` : 'كل الجداول موجودة'); } catch (e) { toast(friendlyError(e)); }
+  };
+}
+
+// ---------------- تجهيز الجداول: مستند لكل قسم بالشهر + مستند شفتات لكل قسم ----------------
+async function ensureDocs(sheets) {
+  const months = monthsBetween(FIRST_MONTH + '-01', LAST_MONTH + '-01');
+  const [attSnap, shSnap] = await Promise.all([getDocs(collection(db, 'att')), getDocs(collection(db, 'shifts'))]);
+  const haveAtt = new Set(attSnap.docs.map((d) => d.id)), haveSh = new Set(shSnap.docs.map((d) => d.id));
+  const todo = [];
+  for (const sh of sheets) {
+    if (!sh) continue;
+    if (!haveSh.has(sh)) todo.push({ col: 'shifts', id: sh, data: { s: {} } });
+    for (const m of months) if (!haveAtt.has(`${sh}_${m}`)) todo.push({ col: 'att', id: `${sh}_${m}`, data: { sheet: sh, month: m, c: {} } });
+  }
+  await inChunks(todo, async (batch, t) => {
+    const lastLogId = addLog(batch, { kind: 'config', path: `${t.col}/${t.id}`, group: t.data.sheet || t.id, note: 'تجهيز جدول' });
+    batch.set(doc(db, t.col, t.id), { ...t.data, cells: [], updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+  });
+  return todo.length;
+}
+// متى يفتح جدول كل فترة للقائد: يوم 25 من الشهر اللي قبل بدايتها.
+// horizon[الشهر] = آخر يوم يقدر القائد يعدله من يوم 25 بهذا الشهر (قبل 25 نستخدم الشهر اللي قبله)
+// periodFrom[الفترة] = أول يوم بالفترة (الشفت ينقفل على القائد من هذا اليوم)
+// closes[اليوم] = بداية ثالث يوم عمل من الفترة اللي بعده: من هذا اليوم ما يقدر القائد يعدل حالات الفترة القديمة
+function calendarRules(periods, holidays = S.calendar.holidays) {
+  const sorted = [...periods].sort((a, b) => a.from.localeCompare(b.from)), horizon = {}, periodFrom = {}, closes = {};
+  const hs = new Set((holidays || []).map((h) => h.date));
+  const thirdWorkday = (start) => { let k = start, n = isWorkday(k, hs) ? 1 : 0; while (n < 3) { k = addDays(k, 1); if (isWorkday(k, hs)) n++; } return k; };
+  sorted.forEach((p, i) => {
+    const close = thirdWorkday(sorted[i + 1]?.from || addDays(p.to, 1));
+    for (const k of datesBetween(p.from, p.to)) closes[k] = close;
+  });
+  for (const m of monthsBetween(prevMonth(prevMonth(FIRST_MONTH)) + '-01', LAST_MONTH + '-01')) {
+    const next = sorted.find((p) => p.from > `${m}-25`);
+    horizon[m] = next ? next.to : sorted[sorted.length - 1]?.to || '';
+  }
+  for (const p of sorted) periodFrom[p.key] = p.from;
+  return { horizon, periodFrom, closes };
+}
+
+// ---------------- التصدير (نفس شكل الملف) ----------------
+async function exportExcel(from, to) {
+  if (!from || !to || to < from) return toast('حدد الفترة');
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  toast('جاري التجهيز…', 10000);
+  const ms = monthsBetween(from, to), docs = [];
+  for (let i = 0; i < ms.length; i += 10) docs.push(...(await getDocs(query(collection(db, 'att'), where('month', 'in', ms.slice(i, i + 10))))).docs.map((d) => d.data()));
+  const recs = expandAtt(docs);
+  const effX = (e, k) => { const r = recs.get(`${e.email}_${k}`); return r ? effective(r) : isWorkday(k, holidaySet()) ? { status: 'Active' } : null; };
+  const dates = datesBetween(from, to), periods = S.calendar.periods;
+  const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const fill = (hex) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex.replace('#', '').toUpperCase() } });
+  const cols = []; dates.forEach((k, i) => { const p = periodFor(k, periods); if (p && (i === 0 || p.from === k)) cols.push({ shift: p }); cols.push({ date: k }); });
+  const leaveRows = [];
+  for (const sh of sectionKeys()) {
+    const emps = empsOf(sh); if (!emps.length) continue;
+    const ws = wb.addWorksheet(sh.slice(0, 31), { views: [{ rightToLeft: true, state: 'frozen', xSplit: 1, ySplit: 1 }] });
+    ws.addRow(['الاسم', 'الايميل', 'Name', 'الفريق', 'role', 'إجمالي أيام الإجازة (Vacation + Sick Leave)', ...cols.map((c) => c.shift ? 'الشفت' : c.date)]).font = { bold: true };
+    for (const e of emps) {
+      let leaves = 0; const vals = [], fills = [];
+      for (const c of cols) {
+        if (c.shift) { vals.push(e.shifts?.[c.shift.key] || ''); fills.push('#e7f6ec'); continue; }
+        const eff = effX(e, c.date);
+        if (eff && ['Vacation', 'Sick Leave'].includes(eff.status)) leaves++;
+        vals.push(eff ? eff.status : ''); fills.push(eff ? statusInfo(eff.status).color : holidayName(c.date) ? '#e0e7ff' : isWeekend(c.date) ? '#f1f1f1' : null);
+      }
+      const row = ws.addRow([e.nameAr, e.email, e.nameEn, e.team, e.role, leaves, ...vals]);
+      fills.forEach((f, i) => { if (f) row.getCell(7 + i).fill = fill(f); });
+      if (isLeadRow(e)) row.getCell(1).font = { bold: true };
+    }
+    ws.getColumn(1).width = 28; ws.getColumn(2).width = 26; ws.getColumn(3).width = 24;
+    // سجل الإجازات: صف لكل فترة متصلة بنفس الحالة ورقم سهل
+    for (const e of emps) {
+      let run = null;
+      const flush = () => { if (run) leaveRows.push(run); run = null; };
+      for (const k of dates) {
+        const rec = recs.get(`${e.email}_${k}`), eff = effective(rec);
+        if (!eff || !['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'].includes(eff.status)) { if (isWorkday(k, holidaySet())) flush(); continue; }
+        const key = eff.status + '|' + (rec.sahl || '');
+        if (run && run.key === key) run.to = k;
+        else { flush(); run = { key, email: e.email, name: e.nameAr, sheet: e.sheet, status: eff.status, from: k, to: k, sahl: rec.sahl || '', deadline: rec.proofDeadline?.toDate().toISOString().slice(0, 10) || '', auto: eff.auto }; }
+      }
+      flush();
+    }
+  }
+  const lw = wb.addWorksheet('Pending Proof & Leaves', { views: [{ rightToLeft: true }] });
+  lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'آخر موعد للإثبات', 'ملاحظات']).font = { bold: true };
+  leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : '']));
+  const logs = await getDocs(query(collection(db, 'logs'), where('date', '>=', from), where('date', '<=', to)));
+  const gw = wb.addWorksheet('سجل التغييرات', { views: [{ rightToLeft: true }] });
+  gw.addRow(['الوقت', 'بواسطة', 'النوع', 'الموظف', 'اليوم', 'قبل', 'بعد', 'ملاحظة']).font = { bold: true };
+  logs.docs.map((d) => d.data()).sort((a, b) => (a.at?.toMillis() || 0) - (b.at?.toMillis() || 0)).forEach((l) =>
+    gw.addRow([l.at?.toDate().toISOString().replace('T', ' ').slice(0, 19), l.by, l.kind, S.employees.get(l.empId)?.nameAr || l.empId, l.date, JSON.stringify(l.before || ''), JSON.stringify(l.after || ''), l.note]));
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Attendance_${from}_${to}.xlsx`; a.click();
+  toast('تم التصدير');
+}
+
+// ---------------- قراءة ملف الحسابات (الإيميل + الرقم الوظيفي). الملف يبقى على جهاز الأدمن وما ينرفع ----------------
+async function readAccountsFile(file) {
+  let table = [];
+  if (/\.csv$/i.test(file.name)) {
+    table = (await file.text()).replace(/^\ufeff/, '').split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(/[,;\t]/).map((c) => c.replace(/^"|"$/g, '').trim()));
+  } else {
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await file.arrayBuffer());
+    wb.worksheets[0].eachRow((row) => table.push(row.values.slice(1).map((c) => String(c?.text ?? c?.result ?? c ?? '').trim())));
+  }
+  if (table.length < 2) throw new Error('الملف فاضي');
+  const head = table[0].map((h) => h.toLowerCase());
+  const ie = head.findIndex((h) => /mail|ايميل|إيميل|البريد/.test(h));
+  const ino = head.findIndex((h) => /الرقم الوظيفي|رقم وظيفي|الرقم|employee|emp|id|no/.test(h));
+  if (ie < 0 || ino < 0) throw new Error('لازم يكون في أول صف عنوان "الإيميل" وعنوان "الرقم الوظيفي"');
+  return table.slice(1).map((r) => ({ email: (r[ie] || '').toLowerCase(), empNo: (r[ino] || '').replace(/\s/g, '') })).filter((r) => r.email.includes('@'));
+}
+
+// ---------------- أول دخول: لازم يغير كلمة المرور (الرقم الوظيفي) ----------------
+function forceChange() {
+  openDialog(`<h3>أول دخول: غيّر كلمة المرور</h3>
+    <p class="muted">دخلت بكلمة أول دخول (RER + رقمك الوظيفي). اختر كلمة مرور جديدة (8 خانات أو أكثر) عشان محد يدخل باسمك.</p>
+    <label>كلمة أول دخول (RER + رقمك الوظيفي) <input type="password" id="fcOld" autocomplete="current-password"></label>
+    <label>كلمة المرور الجديدة <input type="password" id="fcNew" autocomplete="new-password"></label>
+    <label>أعد كتابتها <input type="password" id="fcNew2" autocomplete="new-password"></label>
+    <p id="fcErr" class="err"></p>
+    <div class="bar"><button id="fcOut" value="out">خروج</button><button id="fcGo" class="primary" value="">حفظ</button></div>`);
+  $('dlg').oncancel = (ev) => ev.preventDefault();
+  $('fcOut').onclick = () => { $('dlg').oncancel = null; signOut(auth); };
+  $('fcGo').onclick = async (ev) => {
+    ev.preventDefault();
+    const o = $('fcOld').value, n = $('fcNew').value;
+    if (n.length < 8) return ($('fcErr').textContent = 'لازم 8 خانات أو أكثر');
+    if (n !== $('fcNew2').value) return ($('fcErr').textContent = 'الكلمتين مو متطابقة');
+    if (n.toUpperCase() === o.toUpperCase() || n.replace(/\D/g, '') === n && o.toUpperCase().endsWith(n)) return ($('fcErr').textContent = 'اختر كلمة غير الرقم الوظيفي');
+    $('fcGo').disabled = true;
+    try {
+      await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, o));
+      await updatePassword(auth.currentUser, n);
+      const batch = writeBatch(db);
+      const lastLogId = addLog(batch, { kind: 'self', path: `users/${S.me}`, note: 'غيّر كلمة المرور بعد أول دخول' });
+      batch.update(doc(db, 'users', S.me), { mustChange: false, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+      await batch.commit();
+      $('dlg').oncancel = null; $('dlg').close();
+      location.reload();
+    } catch (e) {
+      $('fcErr').textContent = e.code === 'auth/invalid-credential' || e.code === 'auth/wrong-password' ? 'كلمة أول دخول غلط (RER + رقمك الوظيفي)' : friendlyError(e);
+      $('fcGo').disabled = false;
+    }
+  };
+}
