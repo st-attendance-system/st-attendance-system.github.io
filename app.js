@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215g';
+} from './lib.js?v=1215h';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -850,6 +850,7 @@ async function renderAdmin(v) {
     <div class="bar"><input id="eTeam" placeholder="الفريق"><input id="eRole" placeholder="role"><select id="eSheet">${secs.map((s) => `<option>${esc(s)}</option>`).join('')}</select><button id="eAdd" class="primary">إضافة</button></div>
     <details><summary>كل الموظفين (${S.employees.size})</summary><table class="list"><tbody>
     ${[...S.employees.values()].sort((a, b) => a.sheet.localeCompare(b.sheet) || (a.order ?? 0) - (b.order ?? 0)).map((e) => `<tr style="${e.active === false ? 'opacity:.5' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td>
+      <td><select data-jrole="${esc(e.email)}">${[...new Set(['CW', 'CWS', 'Co-Leader', e.role || ''])].map((r) => `<option value="${esc(r)}" ${r === (e.role || '') ? 'selected' : ''}>${esc(r || '—')}</option>`).join('')}</select></td>
       <td><select data-move="${esc(e.email)}">${secs.map((s) => `<option ${s === e.sheet ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
       <td>${e.active === false ? `<button data-eon="${esc(e.email)}">إظهار</button>` : `<button data-eoff="${esc(e.email)}">حذف (إخفاء)</button>`}</td></tr>`).join('')}</tbody></table></details>
    </div>
@@ -1011,7 +1012,7 @@ async function renderAdmin(v) {
   // الموظفين كلهم في config/roster، نعدل موظف واحد بالمستند
   const writeEmp = async (e, before, note) => {
     const batch = writeBatch(db), rec = { ...e }; delete rec.shifts;
-    const lastLogId = addLog(batch, { kind: 'employee', path: 'config/roster', group: e.group, empId: e.email, before, after: { sheet: e.sheet, active: e.active }, note });
+    const lastLogId = addLog(batch, { kind: 'employee', path: 'config/roster', group: e.group, empId: e.email, before, after: { sheet: e.sheet, active: e.active, role: e.role || '' }, note });
     batch.update(doc(db, 'config', 'roster'), new FieldPath('emps', e.email), rec, 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
     await batch.commit();
     if (before?.sheet || !before) await ensureDocs([e.sheet]);
@@ -1028,6 +1029,12 @@ async function renderAdmin(v) {
     if (b.dataset.eoff && !confirm(`إخفاء ${e.nameAr}؟ سجله القديم يبقى محفوظ.`)) return;
     const before = { active: e.active }; e.active = !!b.dataset.eon;
     try { await writeEmp(e, before, e.active ? 'إظهار موظف' : 'حذف (إخفاء) موظف'); reb(); } catch (err) { toast(friendlyError(err)); }
+  }));
+  v.querySelectorAll('[data-jrole]').forEach((s) => (s.onchange = async () => {
+    const e = { ...S.employees.get(s.dataset.jrole) };
+    const before = { role: e.role || '' }; e.role = s.value;
+    if (!confirm(`تغيير دور ${e.nameAr} إلى ${s.value || '—'}؟`)) { s.value = before.role; return; }
+    try { await writeEmp(e, before, 'تغيير الدور الوظيفي'); toast('تم'); reb(); } catch (err) { toast(friendlyError(err)); }
   }));
   v.querySelectorAll('[data-move]').forEach((s) => (s.onchange = async () => {
     const e = { ...S.employees.get(s.dataset.move) };
