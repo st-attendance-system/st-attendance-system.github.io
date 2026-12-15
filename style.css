@@ -132,3 +132,12 @@ button.ico { border: 0; background: none; padding: 0 4px; cursor: pointer; color
 button.ico:hover { color: var(--navy); }
 .top .dept { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: #BC9975; }
 @media (max-width: 700px) { .top .dept { font-size: 15px; } }
+
+/* طلب تعديل يوم مقفل */
+.grid td.cell.rq { cursor: pointer; }
+table.list tr.rq { cursor: pointer; }
+.reqnote { background: #fff7e6; border: 1px solid #f3d9a4; border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 14px; }
+.reqbanner { background: #fff7e6; border: 1px solid #f3d9a4; border-radius: 10px; padding: 8px 12px; margin-top: 10px; display: flex; gap: 10px; align-items: center; font-weight: 600; }
+.reqbanner[hidden] { display: none; }
+table.reqs .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+table.reqs td { vertical-align: top; }
