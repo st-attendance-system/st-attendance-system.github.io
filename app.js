@@ -1924,14 +1924,27 @@ async function exportExcel(from, to) {
   const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
   const fill = (hex) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex.replace('#', '').toUpperCase() } });
   const cols = shiftCols(dates);
+  // عمود «شفت العيد» قبل أول يوم من كل عطلة فيها مكلّف بشفت (الخانات نفسها تبقى Active)
+  const evWithShift = new Set();
+  for (const a of S.assignDocs.values()) for (const [key, val] of Object.entries(a || {})) if (typeof val === 'string' && val) evWithShift.add(key.split('|')[1]);
+  for (let i = cols.length - 1; i >= 0; i--) {
+    const k = cols[i].date, h = k && holidayAt(k);
+    if (h && evWithShift.has(h.ev.id) && (k === dates[0] || h.n === 1)) cols.splice(i, 0, { eid: h.ev });
+  }
+  const eidShiftOf = (e, ev) => {
+    const ds = datesBetween(ev.from, ev.to).map((k, i) => ({ k, n: i + 1 })).filter(({ k }) => k >= from && k <= to), got = ds.map(({ k, n }) => ({ n, sh: assignShift(e, k) })).filter((x) => x.sh);
+    if (!got.length) return '';
+    return new Set(got.map((x) => x.sh)).size === 1 && got.length === ds.filter(({ k }) => isAssigned(e, k)).length ? got[0].sh : got.map((x) => `يوم ${x.n}: ${x.sh}`).join('، ');
+  };
   const leaveRows = [];
   for (const sh of sectionKeys()) {
     const emps = empsOf(sh); if (!emps.length) continue;
     const ws = wb.addWorksheet(sh.slice(0, 31), { views: [{ rightToLeft: true, state: 'frozen', xSplit: 1, ySplit: 1 }] });
-    ws.addRow(['الاسم', 'الايميل', 'Name', 'الفريق', 'role', 'إجمالي أيام الإجازة (Vacation + Sick Leave)', `رصيد الإجازات المتبقي ${S.leave.year || LEAVE_YEAR}`, `محجوز (Pending Proof)`, ...cols.map((c) => c.shift ? (c.shift.ramadan ? 'شفت رمضان' : 'الشفت') : c.date)]).font = { bold: true };
+    ws.addRow(['الاسم', 'الايميل', 'Name', 'الفريق', 'role', 'إجمالي أيام الإجازة (Vacation + Sick Leave)', `رصيد الإجازات المتبقي ${S.leave.year || LEAVE_YEAR}`, `محجوز (Pending Proof)`, ...cols.map((c) => c.eid ? `شفت ${c.eid.name}` : c.shift ? (c.shift.ramadan ? 'شفت رمضان' : 'الشفت') : c.date)]).font = { bold: true };
     for (const e of emps) {
       let leaves = 0; const vals = [], fills = [];
       for (const c of cols) {
+        if (c.eid) { const x = eidShiftOf(e, c.eid); vals.push(x); fills.push(x ? '#ede9fe' : null); continue; }
         if (c.shift) { vals.push(shiftOf(e, c.shift.key)); fills.push(c.shift.ramadan ? '#fef3c7' : '#e7f6ec'); continue; }
         const eff = effX(e, c.date);
         if (eff && ['Vacation', 'Sick Leave'].includes(eff.status)) leaves++;
