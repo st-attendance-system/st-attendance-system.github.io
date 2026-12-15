@@ -14,7 +14,7 @@ const offStatuses = () => S.calendar.offStatuses || [];
 import {
   addDays, datesBetween, monthDates, todayRiyadh, isWeekend, isWorkday, proofDeadlineKey, endOfDayRiyadh,
   statusInfo, effective, validate, periodFor, DAY_AR, MONTH_AR, dayOfWeek, leaveUsage,
-} from './lib.js?v=1215h';
+} from './lib.js?v=1215i';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -828,15 +828,38 @@ async function renderAdmin(v) {
   if (v.dataset.built === 'admin' + S.employees.size) return; // لا نعيد البناء مع كل تحديث
   const users = (await getDocs(collection(db, 'users'))).docs.map((d) => ({ id: d.id, ...d.data() }));
   const secs = sectionKeys();
-  v.innerHTML = `<div class="cols">
+  const sub = S.adminSub || 'set';
+  const accRow = (u) => {
+    const nm = S.employees.get(u.id)?.nameAr || '';
+    const st = !u.active ? '<span class="pill off">موقوف</span>' : !u.uid ? '<span class="pill">بدون حساب دخول</span>' : u.mustChange ? '<span class="pill warn">ما غيّر كلمة المرور</span>' : '<span class="pill ok">نشط</span>';
+    return `<tr data-acc="${esc([nm, u.id, ROLE_AR[u.role] || u.role, (u.groups || []).join(' ')].join(' ').toLowerCase())}" data-arole="${esc(u.role || '')}"><td>${esc(nm || '—')}</td><td class="ltr">${esc(u.id)}</td><td>${esc(ROLE_AR[u.role] || u.role)}</td><td>${esc((u.groups || []).join('، ') || '—')}</td><td>${st}</td>
+      <td class="acts">${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`}<button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`;
+  };
+  const roleCount = (r) => users.filter((u) => u.role === r).length;
+  v.innerHTML = `<nav class="subtabs"><button data-asub="set" class="${sub === 'set' ? 'on' : ''}">الإعدادات</button><button data-asub="acc" class="${sub === 'acc' ? 'on' : ''}">الحسابات والموظفين</button></nav>
+  <div data-apane="acc" ${sub === 'acc' ? '' : 'hidden'}><div class="card"><h3>الحسابات</h3>
+    <div class="bar"><input id="accQ" placeholder="ابحث بالاسم أو الإيميل أو القسم"><select id="accRole"><option value="">كل الأنواع</option>${Object.keys(ROLE_AR).map((r) => `<option value="${esc(r)}">${esc(ROLE_AR[r])} (${roleCount(r)})</option>`).join('')}</select><span class="muted" id="accN"></span></div>
+    <div class="tblwrap"><table class="list acc"><thead><tr><th>الاسم</th><th>الإيميل</th><th>النوع</th><th>الأقسام</th><th>الحالة</th><th></th></tr></thead><tbody>
+    ${[...users].sort((x, y) => (S.employees.get(x.id)?.nameAr || x.id).localeCompare(S.employees.get(y.id)?.nameAr || y.id, 'ar')).map(accRow).join('')}</tbody></table></div>
+  </div>
+   <div class="card"><h3>الموظفين</h3>
+    <div class="bar"><input id="eAr" placeholder="الاسم"><input id="eEn" placeholder="Name"><input id="eEmail" type="email" placeholder="الإيميل"></div>
+    <div class="bar"><input id="eTeam" placeholder="الفريق"><input id="eRole" placeholder="role"><select id="eSheet">${secs.map((s) => `<option>${esc(s)}</option>`).join('')}</select><button id="eAdd" class="primary">إضافة</button></div>
+    <details open><summary>كل الموظفين (${S.employees.size})</summary><div class="tblwrap"><table class="list emps"><thead><tr><th>الاسم</th><th>الإيميل</th><th>الدور</th><th>القسم</th><th></th></tr></thead><tbody>
+    ${[...S.employees.values()].sort((a, b) => a.sheet.localeCompare(b.sheet) || (a.order ?? 0) - (b.order ?? 0)).map((e) => `<tr style="${e.active === false ? 'opacity:.5' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td>
+      <td><select data-jrole="${esc(e.email)}">${[...new Set(['CW', 'CWS', 'Co-Leader', e.role || ''])].map((r) => `<option value="${esc(r)}" ${r === (e.role || '') ? 'selected' : ''}>${esc(r || '—')}</option>`).join('')}</select></td>
+      <td><select data-move="${esc(e.email)}">${secs.map((s) => `<option ${s === e.sheet ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
+      <td>${e.active === false ? `<button data-eon="${esc(e.email)}">إظهار</button>` : `<button data-eoff="${esc(e.email)}">حذف (إخفاء)</button>`}</td></tr>`).join('')}</tbody></table></div></details>
+   </div>
+  </div>
+  <div data-apane="set" ${sub === 'set' ? '' : 'hidden'}><div class="cols">
    <div class="card"><h3>الصلاحيات</h3>
     <div class="bar"><input id="uEmail" type="email" placeholder="الإيميل"><input id="uPw" type="text" inputmode="numeric" placeholder="الرقم الوظيفي (اختياري: لإنشاء حساب دخول بس)" autocomplete="off"><select id="uRole"><option value="viewer">Viewer</option><option value="editor">Supervisor</option><option value="head">Section Head</option><option value="manager">Management</option><option value="admin">Admin</option></select></div>
     <div class="bar">${secs.map((s) => `<label><input type="checkbox" class="uGrp" value="${esc(s)}"> ${esc(s)}</label>`).join(' ')}</div>
     <div class="bar"><button id="uSave" class="primary">حفظ الصلاحية</button></div>
     <div class="bar"><label>إنشاء حسابات من ملف Excel أو CSV (عمود الإيميل + عمود الرقم الوظيفي): <input type="file" id="uFile" accept=".xlsx,.csv"></label></div>
     <p class="muted">Supervisor و Section Head يشوفون ويعدلون الأقسام اللي تأشر عليها بس. Management و Admin يشوفون ويعدلون الكل. Viewer يشوف قسمه في قائمة الموظفين بس. من الملف: القادة والمشرفين في القائمة ياخذون Supervisor على أقسامهم، والباقي Viewer. كلمة أول دخول = RER + الرقم الوظيفي (مثل RER60779)، والصفحة تجبرهم يغيرونها.</p>
-    <table class="list"><thead><tr><th>الإيميل</th><th>النوع</th><th>الأقسام</th><th></th></tr></thead><tbody>
-    ${users.map((u) => `<tr><td>${esc(u.id)}${u.uid ? '' : ' <span class="muted">(بدون حساب دخول)</span>'}</td><td>${esc(ROLE_AR[u.role] || u.role)}</td><td>${esc((u.groups || []).join('، '))}</td><td>${u.active ? `<button data-uoff="${esc(u.id)}">إيقاف</button>` : `<button data-uon="${esc(u.id)}">تفعيل</button>`} <button data-uedit="${esc(u.id)}">تعديل</button></td></tr>`).join('')}</tbody></table>
+    <p class="muted">قائمة الحسابات والموظفين في تبويب «الحسابات والموظفين» فوق.</p>
    </div>
    <div class="card"><h3>الإقفال (للتقييم الشهري)</h3>
     <div class="bar">من <input type="date" id="lFrom"> إلى <input type="date" id="lTo"></div>
@@ -844,15 +867,6 @@ async function renderAdmin(v) {
     <div class="bar"><button id="lLock" class="primary">اقفل الفترة</button><button id="lUnlock">افتح الفترة</button></div>
     <p class="muted">الأيام المقفلة: ${[...S.locks.entries()].filter(([, l]) => l.locked).length}</p>
     <p class="muted">تصدير Excel صار في تبويب "تصدير Excel" فوق.</p>
-   </div>
-   <div class="card"><h3>الموظفين</h3>
-    <div class="bar"><input id="eAr" placeholder="الاسم"><input id="eEn" placeholder="Name"><input id="eEmail" type="email" placeholder="الإيميل"></div>
-    <div class="bar"><input id="eTeam" placeholder="الفريق"><input id="eRole" placeholder="role"><select id="eSheet">${secs.map((s) => `<option>${esc(s)}</option>`).join('')}</select><button id="eAdd" class="primary">إضافة</button></div>
-    <details><summary>كل الموظفين (${S.employees.size})</summary><table class="list"><tbody>
-    ${[...S.employees.values()].sort((a, b) => a.sheet.localeCompare(b.sheet) || (a.order ?? 0) - (b.order ?? 0)).map((e) => `<tr style="${e.active === false ? 'opacity:.5' : ''}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td>
-      <td><select data-jrole="${esc(e.email)}">${[...new Set(['CW', 'CWS', 'Co-Leader', e.role || ''])].map((r) => `<option value="${esc(r)}" ${r === (e.role || '') ? 'selected' : ''}>${esc(r || '—')}</option>`).join('')}</select></td>
-      <td><select data-move="${esc(e.email)}">${secs.map((s) => `<option ${s === e.sheet ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
-      <td>${e.active === false ? `<button data-eon="${esc(e.email)}">إظهار</button>` : `<button data-eoff="${esc(e.email)}">حذف (إخفاء)</button>`}</td></tr>`).join('')}</tbody></table></details>
    </div>
    <div class="card"><h3>رصيد الإجازات ${esc(String(S.leave.year || LEAVE_YEAR))}</h3>
     <div class="bar">الرصيد لكل موظف <input id="lvBase" type="number" min="0" max="365" style="width:80px" value="${esc(String(S.leave.base ?? LEAVE_BASE))}"> يوم <button id="lvBaseSave">حفظ</button></div>
@@ -874,8 +888,16 @@ async function renderAdmin(v) {
     <p class="muted">اختر ملف employees-2027.json من جهازك. الموظف الموجود ما ينكتب فوقه.</p>
     <input type="file" id="impFile" accept=".json"><button id="impGo">استيراد</button>
     <p class="muted">لو أضفت قسم جديد: <button id="ensGo">جهّز الجداول الناقصة</button></p>
-   </div></div>`;
+   </div></div></div>`;
   v.dataset.built = 'admin' + S.employees.size;
+  const showSub = (k) => { S.adminSub = k; v.querySelectorAll('[data-asub]').forEach((b) => b.classList.toggle('on', b.dataset.asub === k)); v.querySelectorAll('[data-apane]').forEach((p) => (p.hidden = p.dataset.apane !== k)); };
+  v.querySelectorAll('[data-asub]').forEach((b) => (b.onclick = () => showSub(b.dataset.asub)));
+  const accFilter = () => {
+    const q = $('accQ').value.trim().toLowerCase(), r = $('accRole').value; let n = 0;
+    v.querySelectorAll('tr[data-acc]').forEach((tr) => { const ok = (!q || tr.dataset.acc.includes(q)) && (!r || tr.dataset.arole === r); tr.hidden = !ok; if (ok) n++; });
+    $('accN').textContent = `${n} حساب`;
+  };
+  $('accQ').oninput = accFilter; $('accRole').onchange = accFilter; accFilter();
   const reb = () => { v.dataset.built = ''; render(); };
   const saveLeave = async (next, note) => {
     const batch = writeBatch(db);
@@ -946,6 +968,7 @@ async function renderAdmin(v) {
   v.querySelectorAll('[data-uedit]').forEach((b) => (b.onclick = () => {
     const u = users.find((x) => x.id === b.dataset.uedit); $('uEmail').value = u.id; $('uRole').value = u.role; $('uPw').value = '';
     v.querySelectorAll('.uGrp').forEach((c) => (c.checked = (u.groups || []).includes(c.value)));
+    showSub('set'); $('uEmail').scrollIntoView({ block: 'center' }); $('uEmail').focus();
   }));
   v.querySelectorAll('[data-uoff],[data-uon]').forEach((b) => (b.onclick = async () => {
     const id = b.dataset.uoff || b.dataset.uon, u = users.find((x) => x.id === id);
