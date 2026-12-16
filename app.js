@@ -1313,9 +1313,39 @@ async function renderLog(v) {
     const nameOf = (key) => { const [em, d] = key.split('|'); return `${S.employees.get(em)?.nameAr || em} ${d || ''}`; };
     // يرجع HTML جاهز (كل نص منظّف)
     const fmt = (o, keys) => keys?.length ? keys.map((k) => esc(`${nameOf(k)}: ${one(o?.[k] ?? null)}`)).join('<br>') : o ? esc(one(o)) : '—';
-    v.innerHTML = `<p class="muted">آخر 300 تغيير. السجل ما يتعدل ولا ينحذف.</p><table class="list"><thead><tr><th>الوقت</th><th>بواسطة</th><th>النوع</th><th>الموظف</th><th>اليوم</th><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead><tbody>
+    const txt = (o, keys) => keys?.length ? keys.map((k) => `${nameOf(k)}: ${one(o?.[k] ?? null)}`).join('\n') : o ? one(o) : '—';
+    const pad = (n) => String(n).padStart(2, '0'), ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const now = new Date(), lf = S.logXls || { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: ymd(now) };
+    const xlsBar = seesAll() ? `<div class="bar"><label>من <input type="date" id="lgFrom" value="${lf.from}"></label><label>إلى <input type="date" id="lgTo" value="${lf.to}"></label><button id="lgXls" class="primary">تحميل Excel</button><span class="muted" id="lgMsg"></span></div>` : '';
+    v.innerHTML = `${xlsBar}<p class="muted">آخر 300 تغيير. السجل ما يتعدل ولا ينحذف.</p><table class="list"><thead><tr><th>الوقت</th><th>بواسطة</th><th>النوع</th><th>الموظف</th><th>اليوم</th><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead><tbody>
       ${snap.docs.map((d) => { const l = d.data(); return `<tr><td>${l.at?.toDate().toLocaleString('ar-SA-u-ca-gregory') || ''}</td><td title="${esc(l.by)}">${esc(byName(l.by))}</td><td>${esc(l.kind)}</td>
         <td>${esc(S.employees.get(l.empId)?.nameAr || l.empId || l.path)}</td><td>${esc(l.date)}</td><td>${fmt(l.before, l.keys)}</td><td>${fmt(l.after, l.keys)}</td><td>${esc(l.note)}</td></tr>`; }).join('')}</tbody></table>`;
+    if (seesAll()) $('lgXls').onclick = async () => {
+      const from = $('lgFrom').value, to = $('lgTo').value;
+      if (!from || !to || from > to) return toast('اختر الفترة صح: «من» قبل «إلى»');
+      S.logXls = { from, to };
+      if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+      const btn = $('lgXls'); btn.disabled = true; $('lgMsg').textContent = 'جاري التحميل…';
+      try {
+        const end = new Date(to + 'T00:00:00+03:00'); end.setUTCDate(end.getUTCDate() + 1);
+        const rows = (await getDocs(query(collection(db, 'logs'), where('at', '>=', Timestamp.fromDate(new Date(from + 'T00:00:00+03:00'))), where('at', '<', Timestamp.fromDate(end)), orderBy('at', 'desc')))).docs.map((d) => d.data());
+        if (!rows.length) { $('lgMsg').textContent = 'ما فيه تغييرات في هالفترة'; return; }
+        const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+        const ws = wb.addWorksheet('سجل التغييرات', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
+        ws.addRow([`سجل التغييرات من ${from} إلى ${to} (${rows.length} تغيير)`]).font = { bold: true };
+        const h = ws.addRow(['الوقت', 'بواسطة', 'النوع', 'الموظف', 'اليوم', 'قبل', 'بعد', 'ملاحظة']); h.font = { bold: true };
+        h.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE9EFF5' } }; });
+        for (const l of rows) {
+          const r = ws.addRow([l.at ? l.at.toDate().toLocaleString('en-GB', { hour12: false, timeZone: 'Asia/Riyadh' }) : '', byName(l.by), l.kind || '', S.employees.get(l.empId)?.nameAr || l.empId || l.path || '', l.date || '', txt(l.before, l.keys), txt(l.after, l.keys), l.note || '']);
+          r.alignment = { vertical: 'top', wrapText: true };
+        }
+        [20, 24, 14, 26, 12, 40, 40, 30].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+        const buf = await wb.xlsx.writeBuffer();
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `سجل التغييرات ${from} - ${to}.xlsx`; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        $('lgMsg').textContent = `تحمّل ${rows.length} تغيير`;
+      } catch (e) { $('lgMsg').textContent = friendlyError(e); } finally { btn.disabled = false; }
+    };
   } catch (e) { v.innerHTML = `<p class="err">${esc(friendlyError(e))}</p>`; }
 }
 
