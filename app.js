@@ -1140,26 +1140,62 @@ function renderDay(v) {
     }
   }
   const leaves = (counts['Vacation'] || 0) + (counts['Sick Leave'] || 0);
-  v.innerHTML = `<div class="bar"><input type="date" id="dSel" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b><span class="sp"></span></div>
+  v.innerHTML = `<div class="bar"><input type="date" id="dSel" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b><span class="sp"></span><button id="dXls" class="primary">تحميل Excel</button></div>
     <div class="stats"><div>الإجازات<b>${leaves}</b></div><div>Pending Proof<b>${counts['Pending Proof'] || 0}</b></div><div>Unexcused<b>${counts['Unexcused'] || 0}</b></div><div>حاضر<b>${(counts['Active'] || 0) + (counts['Online'] || 0) + (counts['Assigned'] || 0)}</b></div>${counts['Assigned'] || counts['Holiday'] ? `<div>منهم تكليف<b>${counts['Assigned'] || 0}</b></div>` : ''}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الشفت</th><th>الحالة</th><th>تفاصيل</th></tr></thead><tbody>${rows}</tbody></table>`;
   $('dSel').onchange = (ev) => { S.day = ev.target.value; subscribeRange(S.day, S.day); };
+  $('dXls').onclick = () => exportDay();
   v.querySelectorAll('tr[data-emp]').forEach((tr) => (tr.onclick = () => openStatusDialog(tr.dataset.emp, k, !!tr.dataset.rq)));
+}
+
+// تحميل تبويب «اليوم» Excel: نفس اللي يشوفه المستخدم في الشاشة (أقسامه بس)
+async function exportDay() {
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  const k = S.day, p = periodFor(k, S.calendar.periods), wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const ws = wb.addWorksheet('Day', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
+  ws.addRow(['التاريخ', k, DAY_AR[dayOfWeek(k)]]).font = { bold: true };
+  ws.addRow(['Name', 'Name Eng', 'Email', 'Section', 'Team', 'Role', 'Shift', 'Status', 'Details']).font = { bold: true };
+  for (const sh of sectionKeys()) for (const e of empsOf(sh)) {
+    const rec = S.recs.get(`${e.email}_${k}`), eff = effOf(e, k);
+    const det = [eff?.hol && holidayName(k), !eff?.hol && rec?.sahl && 'سهل ' + rec.sahl, rec?.fromTime && `${rec.fromTime}–${rec.toTime}`, rec?.reason, rec?.taskRequest].filter(Boolean).join(' · ');
+    ws.addRow([e.nameAr, e.nameEn, e.email, e.sheet, e.team, jobRole(e) || e.role || '', shiftOf(e, p?.key, k), eff ? eff.status : (holidayName(k) || 'Weekend'), det]);
+  }
+  ws.columns.forEach((c, i) => (c.width = [26, 24, 28, 12, 14, 12, 16, 16, 30][i] || 14));
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Day_${k}.xlsx`; a.click();
 }
 
 // ---------------- تغطية الإجازات ----------------
 // ---------------- التوزيع اليوم (بدل شيت All Data / Daily_View) ----------------
 // كل موظفي كل الأقسام في يوم واحد مع الفريق والدور والشفت والحالة، يقرأ مباشرة من إدخال القادة
+// الليدر والكو ليدر والمشرف ما يتوزع لهم طلبات: يطلعون أول كل فريق بحالتهم، وما ينحسبون في العدد
+const NO_DIST_ROLES = ['Leader', 'Supervisor', 'Co-Leader'];
+function noDist(e) {
+  if (NO_DIST_ROLES.includes(jobRole(e)) || NO_DIST_ROLES.includes(String(e.role || '').trim())) return true;
+  return Object.values(S.sections || {}).some((s) => (s.leads || []).includes(e.email) || (s.supervisors || []).includes(e.email));
+}
+function distRank(e) {
+  const j = jobRole(e), r = String(e.role || '').trim();
+  if (j === 'Supervisor' || r === 'Supervisor' || Object.values(S.sections || {}).some((s) => (s.supervisors || []).includes(e.email))) return 0;
+  if (j === 'Leader' || r === 'Leader' || Object.values(S.sections || {}).some((s) => (s.leads || []).includes(e.email))) return 1;
+  if (isCoLead(e)) return 2;
+  return 3;
+}
 function distRows() {
   const F = S.dist, k = F.day, p = periodFor(k, S.calendar.periods), q = F.q.trim().toLowerCase(), out = [];
-  for (const sh of sectionKeys()) for (const e of empsOf(sh)) {
+  for (const sh of sectionKeys()) {
+    const list = empsOf(sh), teamAt = {};
+    list.forEach((e, i) => { if (!(e.team in teamAt)) teamAt[e.team] = i; });
+    const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (teamAt[a.e.team] - teamAt[b.e.team]) || (distRank(a.e) - distRank(b.e)) || (a.i - b.i)).map((x) => x.e);
+    for (const e of sorted) {
     const eff = effOf(e, k), st = eff ? eff.status : 'Off';
     if (F.statuses.length && !F.statuses.includes(st)) continue;
     if (F.section && e.sheet !== F.section) continue;
     if (F.team && e.team !== F.team) continue;
     if (F.role && e.role !== F.role) continue;
     if (q && ![e.nameAr, e.nameEn, e.email].some((x) => String(x || '').toLowerCase().includes(q))) continue;
-    out.push({ e, st, auto: !!eff?.auto, shift: shiftOf(e, p?.key, k) });
+    out.push({ e, st, auto: !!eff?.auto, shift: shiftOf(e, p?.key, k), lead: noDist(e) });
+    }
   }
   return out;
 }
@@ -1180,7 +1216,8 @@ function renderDist(v) {
   const uniq = (f) => [...new Set(all.map(f).filter(Boolean))].sort();
   const opt = (vals, cur, label) => `<option value="">${label}</option>` + vals.map((x) => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
   const rows = distRows();
-  const byShift = {}; rows.forEach((r) => (byShift[r.shift || 'بدون شفت'] = (byShift[r.shift || 'بدون شفت'] || 0) + 1));
+  const work = rows.filter((r) => !r.lead), nLead = rows.length - work.length;
+  const byShift = {}; work.forEach((r) => (byShift[r.shift || 'بدون شفت'] = (byShift[r.shift || 'بدون شفت'] || 0) + 1));
   v.innerHTML = `<div class="bar"><input type="date" id="tDay" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b>${isWorkday(k, holidaySet()) ? '' : ` <span class="muted">${esc(holidayName(k) || 'عطلة نهاية الأسبوع')}</span>`}
       <select id="tSec">${opt(allSectionKeys(), F.section, 'كل الأقسام')}</select>
       <select id="tTeam">${opt(uniq((e) => e.team), F.team, 'كل الفرق')}</select>
@@ -1189,10 +1226,10 @@ function renderDist(v) {
       <span class="muted">${F.loading ? 'جاري السحب…' : F.pulledAt ? 'آخر سحب: ' + F.pulledAt.toLocaleTimeString('ar-SA-u-ca-gregory-nu-latn', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
       <button id="tRef">تحديث</button><button id="tXls" class="primary">تحميل Excel</button></div>
     <div class="bar">الحالة: ${[...STATUSES, ...AUTO_STATUSES].map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-dst="${esc(s.key)}" ${F.statuses.includes(s.key) ? 'checked' : ''}>${esc(s.key)}</label>`).join(' ')}
-      <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button></div>
-    <div class="stats"><div>العدد<b>${rows.length}</b></div>${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
+      <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button><span class="muted">الليدر والكو ليدر والمشرف يطلعون أول كل فريق بحالتهم، وما ينحسبون في العدد لأنهم ما يتوزع لهم طلبات.</span></div>
+    <div class="stats"><div>العدد<b>${work.length}</b></div>${nLead ? `<div>ليدر ومشرفين<b>${nLead}</b></div>` : ''}${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الإيميل</th><th>Name</th><th>القسم</th><th>الفريق</th><th>الدور</th><th>الشفت</th><th>الحالة</th></tr></thead><tbody>
-    ${rows.map(({ e, st, auto, shift }) => { const si = statusInfo(st); return `<tr class="${rowCls(e)}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}</td><td>${esc(shift)}</td>
+    ${rows.map(({ e, st, auto, shift, lead }) => { const si = statusInfo(st); return `<tr class="${rowCls(e)}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}${lead ? ' <span class="nodist">ما يتوزع له</span>' : ''}</td><td>${esc(shift)}</td>
       <td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(stLabel(st))}${st === 'Assigned' ? ' (تكليف)' : ''}${auto ? ' (تلقائي)' : ''}</span>` : esc(st)}</td></tr>`; }).join('')}</tbody></table>`;
   $('tDay').onchange = (ev) => { F.day = ev.target.value; loadDist(); };
   $('tRef').onclick = () => loadDist();
@@ -1211,8 +1248,8 @@ async function exportDist() {
   const rows = distRows(), wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
   const ws = wb.addWorksheet('Daily_View', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
   ws.addRow(['التاريخ', S.dist.day, 'وقت السحب', S.dist.pulledAt ? S.dist.pulledAt.toLocaleString('en-GB', { timeZone: 'Asia/Riyadh' }) : '']).font = { bold: true };
-  ws.addRow(['Name', 'Email', 'Name Eng', 'Section', 'Team', 'Role', 'Shift on Date', 'Status on Date']).font = { bold: true };
-  rows.forEach(({ e, st, shift }) => ws.addRow([e.nameAr, e.email, e.nameEn, e.sheet, e.team, e.role, shift, st]));
+  ws.addRow(['Name', 'Email', 'Name Eng', 'Section', 'Team', 'Role', 'Shift on Date', 'Status on Date', 'Gets Requests']).font = { bold: true };
+  rows.forEach(({ e, st, shift, lead }) => ws.addRow([e.nameAr, e.email, e.nameEn, e.sheet, e.team, e.role, shift, st, lead ? 'No' : 'Yes']));
   ws.columns.forEach((c, i) => (c.width = [26, 28, 24, 12, 14, 12, 16, 16][i] || 14));
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Daily_View_${S.dist.day}.xlsx`; a.click();
