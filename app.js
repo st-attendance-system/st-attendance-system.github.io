@@ -1445,14 +1445,23 @@ async function renderReqs(v) {
 }
 
 // ---------------- سجل التغييرات ----------------
+const LOG_SHARED_KINDS = ['attendance', 'shift', 'assign', 'request', 'team'];
 async function renderLog(v) {
   if (v.dataset.built === 'log') return; v.dataset.built = 'log';
   v.innerHTML = '<p class="muted">جاري التحميل…</p>';
   if (!seesAll() && !(S.user.groups || []).length) { v.innerHTML = '<p class="muted">ما عندك أقسام مسندة. كلم الأدمن.</p>'; return; }
   try {
-    const q = seesAll() ? query(collection(db, 'logs'), orderBy('at', 'desc'), limit(300))
-      : query(collection(db, 'logs'), where('group', 'in', (S.user.groups || []).slice(0, 10)), orderBy('at', 'desc'), limit(300));
-    const snap = await getDocs(q);
+    // المشرف ورئيس القسم يشوفون بس تغييرات الحضور والشفتات والتكليف والطلبات والفرق في أقسامهم.
+    // تغييرات الأدمن والإدارة (الإعدادات، الحسابات، بيانات الموظفين) تطلع للأدمن والإدارة بس (نفس الحساب في firestore.rules)
+    let docs;
+    if (seesAll()) docs = (await getDocs(query(collection(db, 'logs'), orderBy('at', 'desc'), limit(300)))).docs;
+    else {
+      const gs = S.user.groups || [], parts = [];
+      for (let i = 0; i < gs.length; i += 6) parts.push(gs.slice(i, i + 6));
+      const all = (await Promise.all(parts.map((g) => getDocs(query(collection(db, 'logs'), where('group', 'in', g), where('kind', 'in', LOG_SHARED_KINDS), orderBy('at', 'desc'), limit(300)))))).flatMap((x) => x.docs);
+      docs = all.sort((a, b) => (b.data().at?.toMillis?.() || 0) - (a.data().at?.toMillis?.() || 0)).slice(0, 300);
+    }
+    const snap = { docs };
     // الأدمن يقرأ الحسابات، فنطلع اسم اللي عدّل بدل إيميله
     const accNames = new Map();
     if (isAdmin()) { try { (await getDocs(collection(db, 'users'))).docs.forEach((d) => d.data().name && accNames.set(d.id, d.data().name)); } catch { /* نكمل بالإيميل */ } }
@@ -1465,7 +1474,7 @@ async function renderLog(v) {
     const pad = (n) => String(n).padStart(2, '0'), ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const now = new Date(), lf = S.logXls || { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: ymd(now) };
     const xlsBar = seesAll() ? `<div class="bar"><label>من <input type="date" id="lgFrom" value="${lf.from}"></label><label>إلى <input type="date" id="lgTo" value="${lf.to}"></label><button id="lgXls" class="primary">تحميل Excel</button><span class="muted" id="lgMsg"></span></div>` : '';
-    v.innerHTML = `${xlsBar}<p class="muted">آخر 300 تغيير. السجل ما يتعدل ولا ينحذف.</p><table class="list"><thead><tr><th>الوقت</th><th>بواسطة</th><th>النوع</th><th>الموظف</th><th>اليوم</th><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead><tbody>
+    v.innerHTML = `${xlsBar}<p class="muted">آخر 300 تغيير. السجل ما يتعدل ولا ينحذف.${seesAll() ? '' : ' يطلع لك تغييرات الحضور والشفتات والتكليف والطلبات والفرق في أقسامك.'}</p><table class="list"><thead><tr><th>الوقت</th><th>بواسطة</th><th>النوع</th><th>الموظف</th><th>اليوم</th><th>قبل</th><th>بعد</th><th>ملاحظة</th></tr></thead><tbody>
       ${snap.docs.map((d) => { const l = d.data(); return `<tr><td>${l.at?.toDate().toLocaleString('ar-SA-u-ca-gregory') || ''}</td><td title="${esc(l.by)}">${esc(byName(l.by))}</td><td>${esc(l.kind)}</td>
         <td>${esc(S.employees.get(l.empId)?.nameAr || l.empId || l.path)}</td><td>${esc(l.date)}</td><td>${fmt(l.before, l.keys)}</td><td>${fmt(l.after, l.keys)}</td><td>${esc(l.note)}</td></tr>`; }).join('')}</tbody></table>`;
     if (seesAll()) $('lgXls').onclick = async () => {
@@ -2157,9 +2166,10 @@ async function exportExcel(from, to) {
   const lw = wb.addWorksheet('Pending Proof & Leaves', { views: [{ rightToLeft: true }] });
   lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'تاريخ التقديم في "سهل"', 'آخر موعد للإثبات', 'ملاحظات', 'الموظف البديل']).font = { bold: true };
   leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.sahlDate, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : r.leaveNote, r.sub]));
-  // السجل: الإدارة والأدمن الكل، والمشرف ورئيس القسم أقسامهم بس
+  // السجل: الإدارة والأدمن الكل، والمشرف ورئيس القسم أقسامهم بس (تغييرات الحضور والشفتات والتكليف والطلبات والفرق)
   const logDocs = isLeader() ? null : seesAll() ? (await getDocs(query(collection(db, 'logs'), where('date', '>=', from), where('date', '<=', to)))).docs
-    : (S.user.groups || []).length ? (await getDocs(query(collection(db, 'logs'), where('group', 'in', S.user.groups.slice(0, 10))))).docs.filter((d) => { const k = d.data().date || ''; return k >= from && k <= to; }) : [];
+    : (S.user.groups || []).length ? (await Promise.all(Array.from({ length: Math.ceil(S.user.groups.length / 6) }, (_, i) => S.user.groups.slice(i * 6, i * 6 + 6))
+        .map((g) => getDocs(query(collection(db, 'logs'), where('group', 'in', g), where('kind', 'in', LOG_SHARED_KINDS)))))).flatMap((x) => x.docs).filter((d) => { const k = d.data().date || ''; return k >= from && k <= to; }) : [];
   const logs = { docs: logDocs || [] };
   const gw = logDocs ? wb.addWorksheet('سجل التغييرات', { views: [{ rightToLeft: true }] }) : { addRow: () => ({}) };
   gw.addRow(['الوقت', 'بواسطة', 'النوع', 'الموظف', 'اليوم', 'قبل', 'بعد', 'ملاحظة']).font = { bold: true };
