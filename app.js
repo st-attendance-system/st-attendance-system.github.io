@@ -2006,6 +2006,7 @@ const REP_KINDS = {
   leave: { title: 'تقرير الإجازات', sts: ['Vacation', 'Sick Leave'], total: 'إجمالي الإجازات', none: 'ما فيه إجازات بهالفترة.' },
   exc: { title: 'تقرير الاستئذانات والمهام', sts: ['Excuse', 'Task'] },
   chk: { title: 'ملاحظات الفحص', mgmt: true },
+  full: { title: 'التقرير الشامل', mgmt: true },
 };
 const repKinds = () => Object.entries(REP_KINDS).filter(([, x]) => !x.mgmt || seesAll());
 // الأشهر اللي يحتاجها التقرير: ملاحظات الفحص = الشهر الماضي والحالي والجاي (نفس الفحص الأسبوعي)
@@ -2063,6 +2064,7 @@ function renderReport(v) {
   if (role() === 'viewer') { v.innerHTML = ''; return; }
   repFix();
   if (S.rep.kind === 'chk') return renderChecks(v);
+  if (S.rep.kind === 'full') return renderFull(v);
   const K = REP_KINDS[S.rep.kind], R = reportData(), cols = R.cols;
   const hd = cols.map((st) => { const si = statusInfo(st); return `<th style="background:${si.color};color:${si.fg}" title="${esc(si.ar)}">${esc(st)}</th>`; }).join('');
   const cell = (c, st) => { const n = c[st] || 0; const si = statusInfo(st); return `<td class="num"${n && REP_HOT.includes(st) ? ` style="background:${si.color};color:${si.fg};font-weight:700"` : ''}>${n || ''}</td>`; };
@@ -2266,6 +2268,71 @@ async function exportChecks(R) {
   s2.getColumn(1).width = 40;
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `ملاحظات الفحص ${R.today}.xlsx`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+// التقرير الشامل (طلب عاصم 17 ديسمبر، الشكل الثاني): سطر لكل موظف لكل يوم بالفترة، للإدارة والأدمن بس.
+// التاريخ واليوم والاسم والقسم والفريق والدور والشفت وحالة اليوم والملاحظة (البديل، وقت الاستئذان، رقم سهل، السبب...).
+// نهاية الأسبوع بدون خانة ما تطلع. العطلة الرسمية تطلع باسمها.
+const FULL_MAX = 400;
+function fullData() {
+  const { from, to, section } = S.rep, days = datesBetween(from, to), rows = [], cnt = {};
+  const sheets = section ? [section] : sectionKeys();
+  for (const k of days) for (const sh of sheets) for (const e of empsOf(sh)) {
+    const eff = effOf(e, k); if (!eff) continue;
+    const rec = S.recs.get(`${e.email}_${k}`), st = eff.status;
+    let label = stLabel(st) + (st === 'Assigned' ? ' (تكليف)' : '') + (eff.auto ? ' (تلقائي)' : '');
+    let note = '';
+    if (eff.hol) { if (st === 'Holiday') label = 'عطلة رسمية'; note = holidayName(k) || ''; }
+    else if (rec && !eff.dflt) note = detailText({ ...rec, st, auto: eff.auto });
+    const sft = shiftOf(e, periodFor(k, S.calendar.periods || [])?.key, k) || '';
+    rows.push({ e, k, st, label, note, sft });
+    cnt[st] = (cnt[st] || 0) + 1;
+  }
+  return { days: days.length, rows, cnt };
+}
+function renderFull(v) {
+  if (!seesAll()) { S.rep.kind = 'abs'; return render(); }
+  const R = fullData();
+  const tabs = `<nav class="subtabs">${repKinds().map(([k, x]) => `<button type="button" data-rk="${k}" class="${S.rep.kind === k ? 'on' : ''}">${x.title}</button>`).join('')}</nav>`;
+  const bar = `<div class="bar"><span>من</span> <input type="date" id="rFrom" value="${S.rep.from}" min="${FIRST_MONTH}-01" max="${monthEdges(LAST_MONTH)[1]}">
+    <span>إلى</span> <input type="date" id="rTo" value="${S.rep.to}" min="${FIRST_MONTH}-01" max="${monthEdges(LAST_MONTH)[1]}">
+    <button type="button" id="rThis">هذا الشهر</button><button type="button" id="rPrev">الشهر الماضي</button>
+    <select id="rSec">${sectionOptions().replace(/ selected/g, '').replace(`value="${esc(S.rep.section)}"`, `value="${esc(S.rep.section)}" selected`)}</select>
+    <span class="sp"></span><button type="button" id="rXls" class="primary">تصدير Excel</button></div>`;
+  const order = ['Active', 'Online', 'Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused', 'Excuse', 'Task', 'Holiday', 'Assigned'];
+  const sts = [...order.filter((s) => R.cnt[s]), ...Object.keys(R.cnt).filter((s) => !order.includes(s))];
+  const stats = sts.map((s) => `<div>${esc(s === 'Holiday' ? 'عطلة رسمية' : stLabel(s) + (s === 'Assigned' ? ' (تكليف)' : ''))}<b>${R.cnt[s]}</b></div>`).join('');
+  const tr = R.rows.slice(0, FULL_MAX).map((r) => { const si = statusInfo(r.st); return `<tr><td>${r.k}</td><td>${DAY_AR[dayOfWeek(r.k)]}</td><td>${esc(r.e.nameAr)}</td><td>${esc(r.e.sheet)}</td><td>${esc(r.e.team || '')}</td><td>${esc(jobRole(r.e))}</td><td>${esc(r.sft)}</td><td>${si ? `<span class="pill" style="background:${si.color};color:${si.fg}">${esc(r.label)}</span>` : esc(r.label)}</td><td>${esc(r.note)}</td></tr>`; }).join('');
+  v.innerHTML = tabs + bar + `<p class="muted">سطر لكل موظف لكل يوم (${R.days} يوم). نهاية الأسبوع ما تطلع إلا لو لها خانة.</p>
+    <div class="stats"><div>السطور<b>${R.rows.length}</b></div>${stats}</div>
+    <div class="card wide"><h3>التقرير الشامل <span class="muted">(${R.rows.length})</span></h3>${R.rows.length > FULL_MAX ? `<p class="muted">يظهر هنا أول ${FULL_MAX} سطر، والكل في ملف Excel.</p>` : ''}
+    <div class="tblwrap"><table class="list rep"><thead><tr><th>التاريخ</th><th>اليوم</th><th>الاسم</th><th>القسم</th><th>الفريق</th><th>Role</th><th>الشفت</th><th>الحالة</th><th>الملاحظة</th></tr></thead><tbody>${tr || '<tr><td colspan="9" class="muted">ما فيه موظفين بهالفترة.</td></tr>'}</tbody></table></div></div>`;
+  const go = () => { repFix(); repSub(); render(); };
+  repTabsWire(v);
+  $('rFrom').onchange = (ev) => { if (ev.target.value) { S.rep.from = ev.target.value; go(); } };
+  $('rTo').onchange = (ev) => { if (ev.target.value) { S.rep.to = ev.target.value; go(); } };
+  $('rThis').onclick = () => { const m = todayRiyadh().slice(0, 7); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
+  $('rPrev').onclick = () => { const m = prevMonth(todayRiyadh().slice(0, 7)); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
+  $('rSec').onchange = (ev) => { S.rep.section = ev.target.value; render(); };
+  $('rXls').onclick = () => exportFull(R);
+}
+async function exportFull(R) {
+  if (!seesAll()) return;
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const fill = (hex) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex.replace('#', '').toUpperCase() } });
+  const ws = wb.addWorksheet('التقرير الشامل', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
+  ws.addRow([`التقرير الشامل من ${S.rep.from} إلى ${S.rep.to}${S.rep.section ? ` (${S.rep.section})` : ''}: ${R.rows.length} سطر`]).font = { bold: true };
+  ws.addRow(['التاريخ', 'اليوم', 'الاسم', 'الايميل', 'القسم', 'الفريق', 'Role', 'الشفت', 'الحالة', 'الملاحظة']).font = { bold: true };
+  for (const r of R.rows) {
+    const x = ws.addRow([r.k, DAY_AR[dayOfWeek(r.k)], r.e.nameAr, r.e.email, r.e.sheet, r.e.team || '', jobRole(r.e) || '', r.sft, r.label, r.note]);
+    const si = statusInfo(r.st); if (si && r.st !== 'Active') { x.getCell(9).fill = fill(si.color); x.getCell(9).font = { color: { argb: 'FF' + String(si.fg || '#000').replace('#', '').toUpperCase().padEnd(6, '0').slice(0, 6) } }; }
+  }
+  [12, 10, 30, 30, 14, 18, 12, 26, 20, 70].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  ws.getColumn(10).alignment = { wrapText: true, vertical: 'top' };
+  ws.autoFilter = { from: { row: 2, column: 1 }, to: { row: 2, column: 10 } };
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `التقرير الشامل ${S.rep.from} - ${S.rep.to}.xlsx`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function renderExport(v) {
