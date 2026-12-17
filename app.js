@@ -1181,9 +1181,12 @@ function distRank(e) {
   if (isCoLead(e)) return 2;
   return 3;
 }
+// صفحة التوزيع: بس التصرفات العقارية والتصرفات اللاحقة وضبط الجودة (الدعم والأداء وCI وQA ما يطلعون)
+const DIST_SECTIONS = ['DT - MR', 'CR', 'MG - SR', 'QC'];
+const distSectionKeys = () => sectionKeys().filter((k) => DIST_SECTIONS.includes(k));
 function distRows() {
   const F = S.dist, k = F.day, p = periodFor(k, S.calendar.periods), q = F.q.trim().toLowerCase(), out = [];
-  for (const sh of sectionKeys()) {
+  for (const sh of distSectionKeys()) {
     const list = empsOf(sh), teamAt = {};
     list.forEach((e, i) => { if (!(e.team in teamAt)) teamAt[e.team] = i; });
     const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (teamAt[a.e.team] - teamAt[b.e.team]) || (distRank(a.e) - distRank(b.e)) || (a.i - b.i)).map((x) => x.e);
@@ -1212,21 +1215,21 @@ async function loadDist() {
 }
 function renderDist(v) {
   if (!seesAll()) { v.innerHTML = ''; return; }
-  const F = S.dist, k = F.day, all = [...S.employees.values()].filter((e) => e.active !== false);
+  const F = S.dist, k = F.day, all = [...S.employees.values()].filter((e) => e.active !== false && DIST_SECTIONS.includes(e.sheet));
   const uniq = (f) => [...new Set(all.map(f).filter(Boolean))].sort();
   const opt = (vals, cur, label) => `<option value="">${label}</option>` + vals.map((x) => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
   const rows = distRows();
   const work = rows.filter((r) => !r.lead), nLead = rows.length - work.length;
   const byShift = {}; work.forEach((r) => (byShift[r.shift || 'بدون شفت'] = (byShift[r.shift || 'بدون شفت'] || 0) + 1));
   v.innerHTML = `<div class="bar"><input type="date" id="tDay" value="${k}"><b>${DAY_AR[dayOfWeek(k)]}</b>${isWorkday(k, holidaySet()) ? '' : ` <span class="muted">${esc(holidayName(k) || 'عطلة نهاية الأسبوع')}</span>`}
-      <select id="tSec">${opt(allSectionKeys(), F.section, 'كل الأقسام')}</select>
+      <select id="tSec">${opt(distSectionKeys(), F.section, 'كل الأقسام')}</select>
       <select id="tTeam">${opt(uniq((e) => e.team), F.team, 'كل الفرق')}</select>
       <select id="tRole">${opt(uniq((e) => e.role), F.role, 'كل الأدوار')}</select>
       <input id="tQ" placeholder="بحث بالاسم أو الإيميل" value="${esc(F.q)}"><span class="sp"></span>
       <span class="muted">${F.loading ? 'جاري السحب…' : F.pulledAt ? 'آخر سحب: ' + F.pulledAt.toLocaleTimeString('ar-SA-u-ca-gregory-nu-latn', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
       <button id="tRef">تحديث</button><button id="tXls" class="primary">تحميل Excel</button></div>
     <div class="bar">الحالة: ${[...STATUSES, ...AUTO_STATUSES].map((s) => `<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-dst="${esc(s.key)}" ${F.statuses.includes(s.key) ? 'checked' : ''}>${esc(s.key)}</label>`).join(' ')}
-      <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button><span class="muted">الليدر والكو ليدر والمشرف يطلعون أول كل فريق بحالتهم، وما ينحسبون في العدد لأنهم ما يتوزع لهم طلبات.</span></div>
+      <button id="tActive">حاضر بس</button><button id="tAllSt">كل الحالات</button><span class="muted">يطلع هنا بس التصرفات العقارية والتصرفات اللاحقة وضبط الجودة. الليدر والكو ليدر والمشرف يطلعون أول كل فريق بحالتهم، وما ينحسبون في العدد لأنهم ما يتوزع لهم طلبات.</span></div>
     <div class="stats"><div>العدد<b>${work.length}</b></div>${nLead ? `<div>ليدر ومشرفين<b>${nLead}</b></div>` : ''}${Object.entries(byShift).sort().map(([sh, n]) => `<div>${esc(sh)}<b>${n}</b></div>`).join('')}</div>
     <table class="list"><thead><tr><th>الاسم</th><th>الإيميل</th><th>Name</th><th>القسم</th><th>الفريق</th><th>الدور</th><th>الشفت</th><th>الحالة</th></tr></thead><tbody>
     ${rows.map(({ e, st, auto, shift, lead }) => { const si = statusInfo(st); return `<tr class="${rowCls(e)}"><td>${esc(e.nameAr)}</td><td>${esc(e.email)}</td><td>${esc(e.nameEn)}</td><td>${esc(e.sheet)}</td><td>${esc(e.team)}</td><td>${esc(e.role)}${lead ? ' <span class="nodist">ما يتوزع له</span>' : ''}</td><td>${esc(shift)}</td>
