@@ -544,6 +544,7 @@ function cellHtml(e, k) {
     const si = statusInfo(eff.status); style = `background:${si.color};color:${si.fg}`; txt = stLabel(eff.status);
     if (eff.auto) { cls += ' auto'; title += ' – تحوّلت Unexcused لانتهاء مهلة الإثبات'; }
     if (rec?.sahl) title += ` – سهل: ${rec.sahl}${rec.sahlDate ? ' (قُدّمت ' + rec.sahlDate + ')' : ''}${rec.leaveNote ? ' – ' + rec.leaveNote : ''}`;
+    if (rec?.sub) title += ` – البديل: ${subName(rec.sub)}`;
     if (rec?.reason) title += ` – ${rec.reason}`;
     if (rec?.taskRequest) title += ` – ${rec.taskRequest}`;
     if (rec?.fromTime) title += ` (${rec.fromTime}–${rec.toTime})`;
@@ -577,7 +578,7 @@ function recRuns(recs) {
     list.sort((a, b) => a.date.localeCompare(b.date));
     let cur = null;
     for (const r of list) {
-      const sig = [r.st, r.auto, r.sahl || '', r.sahlDate || '', r.leaveNote || '', r.reason || '', r.taskRequest || '', r.fromTime || '', r.toTime || '', tsKey(r.proofDeadline)].join('|');
+      const sig = [r.st, r.auto, r.sahl || '', r.sahlDate || '', r.leaveNote || '', r.sub || '', r.reason || '', r.taskRequest || '', r.fromTime || '', r.toTime || '', tsKey(r.proofDeadline)].join('|');
       const gapOk = cur && cur.sig === sig && datesBetween(addDays(cur.to, 1), addDays(r.date, -1)).every((k) => !isWorkday(k, hs) && !list.some((x) => x.date === k));
       if (gapOk) { cur.to = r.date; cur.days++; } else { cur = { ...r, sig, from: r.date, to: r.date, days: 1 }; runs.push(cur); }
     }
@@ -590,8 +591,8 @@ function detailText(r) {
   switch (r.st) {
     case 'Task': return `نوع التاسك: ${r.taskRequest || '—'}${tm ? ' – ' + tm : ''}`;
     case 'Excuse': return `السبب: ${r.reason || '—'}${tm ? ' – ' + tm : ''}`;
-    case 'Vacation': case 'Sick Leave': return `رقم سهل: ${r.sahl || '—'}${r.sahlDate ? ` – تاريخ التقديم ${r.sahlDate}` : ''}${r.leaveNote ? ` – ملاحظات: ${r.leaveNote}` : ''}`;
-    case 'Pending Proof': { const dk = tsKey(r.proofDeadline), n = workdaysLeft(dk); return dk ? `آخر موعد للإثبات ${dk} – باقي ${n} ${n === 1 ? 'يوم عمل' : 'أيام عمل'}` : 'بانتظار رقم سهل'; }
+    case 'Vacation': case 'Sick Leave': return `رقم سهل: ${r.sahl || '—'}${r.sahlDate ? ` – تاريخ التقديم ${r.sahlDate}` : ''}${r.leaveNote ? ` – ملاحظات: ${r.leaveNote}` : ''}${r.sub ? ` – البديل: ${subName(r.sub)}` : ''}`;
+    case 'Pending Proof': { const dk = tsKey(r.proofDeadline), n = workdaysLeft(dk); return (dk ? `آخر موعد للإثبات ${dk} – باقي ${n} ${n === 1 ? 'يوم عمل' : 'أيام عمل'}` : 'بانتظار رقم سهل') + (r.sub ? ` – البديل: ${subName(r.sub)}` : ''); }
     default: return r.reason || r.taskRequest || r.sahl || '';
   }
 }
@@ -669,6 +670,73 @@ async function coverageWarnings(emp, dates, st) {
   return out;
 }
 
+// ---------------- قيود جدولة الإجازات (تنبيه بس، ما يمنع الحفظ) ----------------
+// 1) المشرف والقائد ما يكونون إجازة بنفس اليوم  2) القائد والـ Co-Leader في نفس الفريق
+// 3) ما يتعدى حد معين (الأصل 30%) من الفريق بنفس الشفت  5) الموظف البديل للإجازة
+const TS_DEFAULT = 30;
+const teamShiftLim = () => covPct(S.cov?.teamShift) ?? TS_DEFAULT;
+const SUB_ST = ['Vacation', 'Pending Proof'];
+const teamOf = (e) => (e.team && e.team !== 'ALL' ? e.team : '');
+const actEmps = () => [...S.employees.values()].filter((x) => x.active !== false);
+const secOf = (sh) => S.sections[sh] || {};
+// الأقسام اللي الموظف مشرف أو قائد فيها
+const supSheets = (email) => Object.keys(S.sections).filter((sh) => (secOf(sh).supervisors || []).includes(email));
+const leadSheets = (email) => Object.keys(S.sections).filter((sh) => (secOf(sh).leads || []).includes(email));
+const isTeamLeader = (x) => isLeaderEmp(x.email) || (secOf(x.sheet).leads || []).includes(x.email);
+const sameTeam = (a, b) => a.sheet === b.sheet && teamOf(a) === teamOf(b);
+const subName = (email) => (email ? S.employees.get(email)?.nameAr || email : '');
+// شفت الموظف في اليوم (المرنين كلهم شفت واحد)
+const dayShift = (e, k) => (isFlex(e) ? 'flex' : shiftOf(e, periodFor(k, S.calendar.periods || [])?.key, k) || '');
+const ruleLine = (i) => `${esc(i.txt)} – ${fmtD(i.k)}`;
+// قائمة القواعد لموظف في أيام معينة. stOf(e, k) يرجع الحالة
+function leaveRuleIssues(emp, dates, stOf) {
+  const out = [], acts = actEmps(), on = (x, k) => x.email === emp.email || COV_ST.includes(stOf(x, k));
+  const names = (xs) => xs.map((x) => x.nameAr).join('، ');
+  for (const k of dates) {
+    // 1) المشرف والقائد
+    for (const sh of supSheets(emp.email)) {
+      const ls = (secOf(sh).leads || []).map((m) => S.employees.get(m)).filter((x) => x && x.email !== emp.email && on(x, k));
+      if (ls.length) out.push({ k, rule: 1, txt: `المشرف والقائد إجازة بنفس اليوم في ${sh}: ${emp.nameAr} و ${names(ls)}` });
+    }
+    for (const sh of leadSheets(emp.email)) {
+      const ss = (secOf(sh).supervisors || []).map((m) => S.employees.get(m)).filter((x) => x && x.email !== emp.email && on(x, k));
+      if (ss.length) out.push({ k, rule: 1, txt: `القائد والمشرف إجازة بنفس اليوم في ${sh}: ${emp.nameAr} و ${names(ss)}` });
+    }
+    // 2) القائد والـ Co-Leader بنفس الفريق
+    if (isTeamLeader(emp) || isCoLead(emp)) {
+      const other = acts.filter((x) => x.email !== emp.email && sameTeam(x, emp) && (isTeamLeader(emp) ? isCoLead(x) : isTeamLeader(x)) && on(x, k));
+      if (other.length) out.push({ k, rule: 2, txt: `القائد والـ Co-Leader إجازة بنفس اليوم${teamOf(emp) ? ` في فريق ${teamOf(emp)}` : ''} (${emp.sheet}): ${emp.nameAr} و ${names(other)}` });
+    }
+    // 3) نسبة الفريق بنفس الشفت
+    const sft = dayShift(emp, k), lim = teamShiftLim();
+    const grp = !sft ? [] : acts.filter((x) => sameTeam(x, emp) && dayShift(x, k) === sft);
+    if (grp.length > 1) {
+      const n = grp.filter((x) => on(x, k)).length, pct = (n / grp.length) * 100;
+      if (pct > lim) out.push({ k, rule: 3, txt: `${teamOf(emp) ? `فريق ${teamOf(emp)}` : `قسم ${emp.sheet}`}${sft && sft !== 'flex' ? ` شفت ${sft}` : ''}: ${n} من ${grp.length} إجازة (${fmtPct(pct)}) والحد ${fmtPct(lim)}` });
+    }
+  }
+  return out;
+}
+// يقرأ خانات الأقسام المطلوبة للأشهر (من المحمّل أو من القاعدة)
+async function loadCells(sheets, months) {
+  const cells = new Map();
+  for (const sh of sheets) for (const m of months) {
+    const did = `${sh}_${m}`;
+    const d = S.attDocs?.get(did) || (await getDoc(doc(db, 'att', did)).then((x) => (x.exists() ? x.data() : null)).catch(() => null));
+    for (const [key, cell] of Object.entries(d?.c || {})) cells.set(key, cell);
+  }
+  return cells;
+}
+// وقت الحفظ: المخالفات الجديدة اللي تسببها هالإجازة
+async function leaveRuleWarnings(emp, dates, st) {
+  if (!COV_ST.includes(st)) return [];
+  const sheets = new Set([emp.sheet]);
+  for (const sh of [...supSheets(emp.email), ...leadSheets(emp.email)]) for (const m of [...(secOf(sh).leads || []), ...(secOf(sh).supervisors || [])]) { const x = S.employees.get(m); if (x) sheets.add(x.sheet); }
+  const cells = await loadCells([...sheets], [...new Set(dates.map((d) => d.slice(0, 7)))]);
+  const stOf = (e, k) => effective(cells.get(`${e.email}|${k}`))?.status;
+  return leaveRuleIssues(emp, dates.filter((k) => !COV_ST.includes(stOf(emp, k))), stOf);
+}
+
 function pendingAlertHtml(sheets) {
   if (role() === 'viewer') return '';
   const runs = recRuns(monthRecs(sheets, true).filter((r) => r.st === 'Pending Proof' && canEditEmp(r.e)));
@@ -740,7 +808,7 @@ function renderMonth(v) {
 }
 
 // ---------------- الكتابة مع السجل ----------------
-const REC_FIELDS = ['status', 'sahl', 'sahlDate', 'leaveNote', 'fromTime', 'toTime', 'reason', 'taskRequest', 'proofDeadline'];
+const REC_FIELDS = ['status', 'sahl', 'sahlDate', 'leaveNote', 'sub', 'fromTime', 'toTime', 'reason', 'taskRequest', 'proofDeadline'];
 function snapshotOf(rec) {
   if (!rec) return null;
   const o = {};
@@ -817,6 +885,7 @@ async function buildCell(emp, dates, status, f) {
   if (status === 'Excuse') Object.assign(cell, { fromTime: f.fromTime, toTime: f.toTime, reason: f.reason.trim() });
   if (status === 'Task') Object.assign(cell, { fromTime: f.fromTime, toTime: f.toTime, taskRequest: f.taskRequest.trim() });
   if (status === 'Pending Proof') cell.proofDeadline = deadline;
+  if (SUB_ST.includes(status) && f.sub && S.employees.has(f.sub)) cell.sub = f.sub;
   return cell;
 }
 async function saveStatus(emp, dates, status, f, note = '') {
@@ -852,6 +921,7 @@ async function openStatusDialog(empId, k, asReq = false) {
       <label>تاريخ التقديم في «سهل» (إجباري)<input type="date" name="sahlDate" value="${esc(rec?.sahlDate || '')}"></label>
       <label>ملاحظات (اختياري، 140 حرف)<input name="leaveNote" maxlength="140" value="${esc(rec?.leaveNote || '')}"></label>
     </div>
+    <label data-f="sub">الموظف البديل وقت الإجازة<select name="sub"><option value="">— اختر —</option>${covMembers(emp.sheet).filter((x) => x.email !== emp.email).sort((a, b) => a.nameAr.localeCompare(b.nameAr, 'ar')).map((x) => `<option value="${esc(x.email)}" ${rec?.sub === x.email ? 'selected' : ''}>${esc(x.nameAr)}</option>`).join('')}</select></label>
     <div class="row" data-f="time"><label>من<input type="time" name="fromTime" value="${esc(rec?.fromTime || '')}"></label><label>إلى<input type="time" name="toTime" value="${esc(rec?.toTime || '')}"></label></div>
     <label data-f="reason">السبب (إجباري، 200 حرف)<input name="reason" maxlength="200" value="${esc(rec?.reason || '')}"></label>
     <label data-f="task">نوع التاسك (إجباري، 200 حرف)<input name="taskRequest" maxlength="200" value="${esc(rec?.taskRequest || '')}"></label>
@@ -865,6 +935,7 @@ async function openStatusDialog(empId, k, asReq = false) {
     form.querySelector('[data-f=time]').hidden = !['excuse', 'task'].includes(need);
     form.querySelector('[data-f=reason]').hidden = need !== 'excuse';
     form.querySelector('[data-f=task]').hidden = need !== 'task';
+    form.querySelector('[data-f=sub]').hidden = !SUB_ST.includes(st);
   };
   form.status.onchange = sync; sync();
   // رقم سهل: أرقام بس (يحوّل الأرقام العربية) وما يتعدى 10
@@ -875,7 +946,7 @@ async function openStatusDialog(empId, k, asReq = false) {
   $('dlgSave').onclick = async (ev) => {
     ev.preventDefault();
     const st = form.status.value;
-    const f = { sahl: form.sahl.value, sahlDate: form.sahlDate.value, leaveNote: form.leaveNote.value, fromTime: form.fromTime.value, toTime: form.toTime.value, reason: form.reason.value, taskRequest: form.taskRequest.value };
+    const f = { sahl: form.sahl.value, sahlDate: form.sahlDate.value, leaveNote: form.leaveNote.value, fromTime: form.fromTime.value, toTime: form.toTime.value, reason: form.reason.value, taskRequest: form.taskRequest.value, sub: form.sub.value };
     const errs = validate(st, f, isAdmin());
     const to = form.to.value;
     let dates = [k];
@@ -898,12 +969,18 @@ async function openStatusDialog(empId, k, asReq = false) {
     $('dlgErr').textContent = '';
     $('dlgSave').disabled = true;
     // تحذير حد الغياب: يطلع مرة، والضغطة الثانية تحفظ
-    const sig = `${st}|${dates.join(',')}`;
+    const sig = `${st}|${dates.join(',')}|${f.sub}`;
     if (form.dataset.covOk !== sig) {
       const ws = await coverageWarnings(emp, dates, st).catch(() => []);
-      if (ws.length) {
+      const rs = await leaveRuleWarnings(emp, dates, st).catch(() => []);
+      const noSub = st === 'Vacation' && !f.sub;
+      if (ws.length || rs.length || noSub) {
         const w = $('dlgWarn'); w.hidden = false;
-        w.innerHTML = `<b>⚠ تحذير: الغياب يتعدّى الحد</b><ul>${ws.slice(0, 6).map((i) => `<li>${covLine(i)}</li>`).join('')}${ws.length > 6 ? `<li>و ${ws.length - 6} ثانية</li>` : ''}</ul>تقدر تحفظ عادي، اضغط «حفظ رغم التحذير».`;
+        const list = (xs, fn) => `<ul>${xs.slice(0, 6).map((i) => `<li>${fn(i)}</li>`).join('')}${xs.length > 6 ? `<li>و ${xs.length - 6} ثانية</li>` : ''}</ul>`;
+        w.innerHTML = (ws.length ? `<b>⚠ تحذير: الغياب يتعدّى الحد</b>${list(ws, covLine)}` : '')
+          + (rs.length ? `<b>⚠ تحذير: قيود جدولة الإجازات</b>${list(rs, ruleLine)}` : '')
+          + (noSub ? '<b>⚠ ما اخترت الموظف البديل.</b><br>' : '')
+          + 'تقدر تحفظ عادي، اضغط «حفظ رغم التحذير».';
         form.dataset.covOk = sig; $('dlgSave').textContent = 'حفظ رغم التحذير'; $('dlgSave').disabled = false; return;
       }
     }
@@ -1214,7 +1291,7 @@ function renderPending(v) {
 const REQ_ST = { pending: ['بانتظار الموافقة', 'warn'], approved: ['انقبل وانطبق', 'ok'], rejected: ['مرفوض', 'off'] };
 function reqDetail(r) {
   const c = r.cells?.[r.dates?.[0]] || {};
-  return [c.sahl && `سهل ${c.sahl}${c.sahlDate ? ' (قُدّمت ' + c.sahlDate + ')' : ''}`, c.leaveNote, c.fromTime && `${c.fromTime}–${c.toTime}`, c.reason, c.taskRequest].filter(Boolean).join(' · ');
+  return [c.sahl && `سهل ${c.sahl}${c.sahlDate ? ' (قُدّمت ' + c.sahlDate + ')' : ''}`, c.leaveNote, c.sub && `البديل: ${subName(c.sub)}`, c.fromTime && `${c.fromTime}–${c.toTime}`, c.reason, c.taskRequest].filter(Boolean).join(' · ');
 }
 const periodName = (k) => anyPeriod(k)?.name || k;
 const reqDays = (r) => r.kind === 'shift' ? `شفت فترة ${periodName(r.period)}` : r.kind === 'assign' ? (calEvents().find((x) => x.id === r.event)?.name || r.event) : (r.dates || []).length > 1 ? `${r.dates[0]} إلى ${r.dates[r.dates.length - 1]} (${r.dates.length} يوم)` : (r.dates || [])[0] || '';
@@ -1421,6 +1498,8 @@ async function renderAdmin(v) {
     <p class="muted">أعلى نسبة غياب مسموحة باليوم من الإجازات المخططة (Vacation و Pending Proof). إذا تعدّتها يطلع تحذير للقائد وقت الحفظ وأول الصفحة، ويقدر يحفظ عادي. فاضي = بدون حد.</p>
     <table class="list covset"><tbody>${secs.map((sh) => { const g = covMembers(sh)[0]?.group || sh; return `<tr><td><b>${esc(sh)}</b> <span class="muted">(${covMembers(sh).length})</span></td><td><input type="number" min="1" max="100" step="1" data-covsec="${esc(sh)}" value="${esc(String(S.cov?.sections?.[sh] ?? ''))}"> %</td></tr>`
       + multiTeams(sh).map((t) => `<tr><td>↳ فريق ${esc(t)} <span class="muted">(${covMembers(sh).filter((e) => e.team === t).length})</span></td><td><input type="number" min="1" max="100" step="1" data-covteam="${esc(`${g}|${t}`)}" value="${esc(String(S.cov?.teams?.[`${g}|${t}`] ?? ''))}"> %</td></tr>`).join(''); }).join('')}</tbody></table>
+    <p><b>قيود جدولة الإجازات:</b> أعلى نسبة إجازة من الفريق بنفس الشفت باليوم (فاضي = ${TS_DEFAULT}%). مع تنبيه لو المشرف والقائد، أو القائد والـ Co-Leader، إجازة بنفس اليوم، أو ما فيه موظف بديل.</p>
+    <label>حد الفريق بنفس الشفت <input type="number" min="1" max="100" step="1" id="covTs" value="${esc(String(S.cov?.teamShift ?? ''))}" placeholder="${TS_DEFAULT}"> %</label>
     <button id="covSave" class="primary">حفظ حدود الغياب</button>
    </div>
    <div class="card"><h3>الحالات المتاحة للقادة</h3>
@@ -1495,11 +1574,13 @@ async function renderAdmin(v) {
     const rd = (inp) => { const t = inp.value.trim(); if (!t) return null; const n = Number(t); if (!(n > 0 && n <= 100)) { bad = 'النسبة لازم بين 1 و 100'; return null; } return Math.round(n * 10) / 10; };
     v.querySelectorAll('[data-covsec]').forEach((i) => { const n = rd(i); if (n !== null) sections[i.dataset.covsec] = n; });
     v.querySelectorAll('[data-covteam]').forEach((i) => { const n = rd(i); if (n !== null) teams[i.dataset.covteam] = n; });
+    const ts = rd($('covTs'));
     if (bad) return toast(bad);
     try {
       const batch = writeBatch(db);
-      const lastLogId = addLog(batch, { kind: 'config', path: 'config/coverage', before: { sections: S.cov?.sections || {}, teams: S.cov?.teams || {} }, after: { sections, teams }, note: 'حدود الغياب (تحذير التغطية)' });
-      batch.set(doc(db, 'config', 'coverage'), { sections, teams, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
+      const tsv = ts ?? TS_DEFAULT;
+      const lastLogId = addLog(batch, { kind: 'config', path: 'config/coverage', before: { sections: S.cov?.sections || {}, teams: S.cov?.teams || {}, teamShift: teamShiftLim() }, after: { sections, teams, teamShift: tsv }, note: 'حدود الغياب (تحذير التغطية)' });
+      batch.set(doc(db, 'config', 'coverage'), { sections, teams, teamShift: tsv, updatedBy: S.me, updatedAt: serverTimestamp(), lastLogId });
       await batch.commit(); toast('انحفظ'); reb();
     } catch (e) { toast(friendlyError(e)); }
   };
@@ -1995,16 +2076,16 @@ async function exportExcel(from, to) {
       for (const k of dates) {
         const rec = recs.get(`${e.email}_${k}`), eff = effective(rec);
         if (!eff || !['Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'].includes(eff.status)) { if (isWorkday(k, holidaySet())) flush(); continue; }
-        const key = eff.status + '|' + (rec.sahl || '') + '|' + (rec.sahlDate || '');
+        const key = eff.status + '|' + (rec.sahl || '') + '|' + (rec.sahlDate || '') + '|' + (rec.sub || '');
         if (run && run.key === key) run.to = k;
-        else { flush(); run = { key, email: e.email, name: e.nameAr, sheet: e.sheet, status: eff.status, from: k, to: k, sahl: rec.sahl || '', sahlDate: rec.sahlDate || '', leaveNote: rec.leaveNote || '', deadline: rec.proofDeadline?.toDate().toISOString().slice(0, 10) || '', auto: eff.auto }; }
+        else { flush(); run = { key, email: e.email, name: e.nameAr, sheet: e.sheet, status: eff.status, from: k, to: k, sahl: rec.sahl || '', sahlDate: rec.sahlDate || '', leaveNote: rec.leaveNote || '', sub: subName(rec.sub), deadline: rec.proofDeadline?.toDate().toISOString().slice(0, 10) || '', auto: eff.auto }; }
       }
       flush();
     }
   }
   const lw = wb.addWorksheet('Pending Proof & Leaves', { views: [{ rightToLeft: true }] });
-  lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'تاريخ التقديم في "سهل"', 'آخر موعد للإثبات', 'ملاحظات']).font = { bold: true };
-  leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.sahlDate, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : r.leaveNote]));
+  lw.addRow(['م', 'الإيميل', 'الاسم', 'الإدارة / الشيت', 'نوع الحالة', 'من', 'إلى', 'رقم طلب "سهل"', 'تاريخ التقديم في "سهل"', 'آخر موعد للإثبات', 'ملاحظات', 'الموظف البديل']).font = { bold: true };
+  leaveRows.forEach((r, i) => lw.addRow([i + 1, r.email, r.name, r.sheet, r.status, r.from, r.to, r.sahl, r.sahlDate, r.deadline, r.auto ? 'تحوّلت تلقائياً لانتهاء المهلة' : r.leaveNote, r.sub]));
   // السجل: الإدارة والأدمن الكل، والمشرف ورئيس القسم أقسامهم بس
   const logDocs = isLeader() ? null : seesAll() ? (await getDocs(query(collection(db, 'logs'), where('date', '>=', from), where('date', '<=', to)))).docs
     : (S.user.groups || []).length ? (await getDocs(query(collection(db, 'logs'), where('group', 'in', S.user.groups.slice(0, 10))))).docs.filter((d) => { const k = d.data().date || ''; return k >= from && k <= to; }) : [];
