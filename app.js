@@ -614,6 +614,36 @@ const covPct = (v) => (typeof v === 'number' && v > 0 && v <= 100 ? v : null);
 const covLimitSec = (sh) => covPct(S.cov?.sections?.[sh]);
 const covLimitTeam = (tk) => covPct(S.cov?.teams?.[tk]);
 const covMembers = (sh) => [...S.employees.values()].filter((e) => e.sheet === sh && e.active !== false);
+// فريق ALL: موظف مشترك بين الفريقين، المشرف والقائد والإدارة يحولونه بين فريقه و ALL (نفس firestore.rules)
+const TEAM_ALL_GROUPS = ['CR', 'MG - SR'];
+function teamTargets(e) {
+  const g = e.group || e.sheet, cur = e.team || '';
+  if (!TEAM_ALL_GROUPS.includes(g) || e.active === false || !cur) return [];
+  const opts = cur === 'ALL' ? [...new Set(covMembers(e.sheet).map((x) => x.team || '').filter((t) => t && t !== 'ALL'))].sort() : ['ALL'];
+  if (isAdmin() || role() === 'manager' || (['editor', 'head'].includes(role()) && (S.user.groups || []).includes(g))) return opts;
+  if (isLeader()) { const ts = S.user.teams || []; return ts.includes(`${g}|${cur}`) ? opts.filter((t) => ts.includes(`${g}|${t}`)) : []; }
+  return [];
+}
+function openTeamDialog(email) {
+  const e = S.employees.get(email); if (!e) return;
+  const opts = teamTargets(e); if (!opts.length) return;
+  const form = $('dlgForm');
+  form.innerHTML = `<h3>فريق ${esc(e.nameAr)}</h3><div class="muted">الفريق الحالي: <b>${esc(e.team)}</b></div>
+    <p class="muted">ALL يعني الموظف مشترك بين الفريقين، وفريق التوزيع يشوفه ويوزع عليه.</p>
+    <label>ينتقل إلى<select name="team">${opts.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
+    <div class="err" id="dlgErr"></div><div class="row"><button value="cancel">إلغاء</button><button id="dlgSave" class="primary">حفظ</button></div>`;
+  $('dlgSave').onclick = async (ev) => {
+    ev.preventDefault();
+    const t = form.team.value; if (!t || t === e.team) return;
+    $('dlgSave').disabled = true;
+    const batch = writeBatch(db);
+    const lastLogId = addLog(batch, { kind: 'team', path: 'config/roster', group: e.group, empId: e.email, before: { team: e.team }, after: { team: t }, note: 'تغيير الفريق' });
+    batch.update(doc(db, 'config', 'roster'), new FieldPath('emps', e.email, 'team'), t, 'updatedBy', S.me, 'updatedAt', serverTimestamp(), 'lastLogId', lastLogId);
+    try { await batch.commit(); $('dlg').close(); toast(`انتقل إلى ${t}`); }
+    catch (err) { $('dlgErr').textContent = friendlyError(err); $('dlgSave').disabled = false; }
+  };
+  $('dlg').showModal();
+}
 // الفرق داخل القسم (بدون ALL) إذا كانت أكثر من فريق
 function multiTeams(sh) {
   const t = [...new Set(covMembers(sh).map((e) => e.team || '').filter((x) => x && x !== 'ALL'))].sort();
@@ -780,7 +810,7 @@ function renderMonth(v) {
     shown += list.length;
     body += sectionHeaderHtml(sh, cols.length + 3);
     for (const e of list) {
-      body += `<tr class="${rowCls(e)}"><td class="name">${esc(e.nameAr)}</td><td class="jrole">${esc(jobRole(e))}</td>`;
+      body += `<tr class="${rowCls(e)}"><td class="name${teamTargets(e).length ? ' tm' : ''}" data-emp="${esc(e.email)}"${teamTargets(e).length ? ` title="الفريق: ${esc(e.team)}، اضغط لتغييره"` : ''}>${esc(e.nameAr)}${e.team === 'ALL' && TEAM_ALL_GROUPS.includes(e.group || e.sheet) ? ' <span class="allb">ALL</span>' : ''}</td><td class="jrole">${esc(jobRole(e))}</td>`;
       if (showsBalance(e)) { const b = balanceOf(e); body += `<td class="${balanceCls(b)}" data-bal="${esc(e.email)}">${esc(balanceText(b))}</td>`; } else body += '<td class="bal none"></td>';
       for (const c of cols) {
         if (c.shift) body += `<td class="shift${c.shift.ramadan ? ' ram' : ''}${isFlex(e) ? ' flex' : canEditEmp(e) && shiftOpen(c.shift) ? ' can' : canRequest(e) ? ' rq' : ''}" ${!isFlex(e) && !(canEditEmp(e) && shiftOpen(c.shift)) && canRequest(e) ? 'title="الشفت مقفل: اضغط لطلب تغيير"' : ''} data-emp="${esc(e.email)}" data-period="${c.shift.key}" ${isFlex(e) ? `title="${c.shift.ramadan ? 'دوام مرن في رمضان: يبدأ بين 9:30 و 11:30 وينتهي بين 15:30 و 17:30' : 'دوام مرن: يبدأ بين 7:30 و 9:30 وينتهي بين 15:30 و 17:30'}"` : ''}>${esc(isFlex(e) ? 'مرن' : e.shifts?.[c.shift.key] || '')}</td>`;
@@ -805,6 +835,7 @@ function renderMonth(v) {
   v.querySelectorAll('td.shift.can').forEach((td) => (td.onclick = () => openShiftDialog(td.dataset.emp, td.dataset.period)));
   v.querySelectorAll('td.shift.rq').forEach((td) => (td.onclick = () => openShiftDialog(td.dataset.emp, td.dataset.period, true)));
   v.querySelectorAll('td[data-bal]').forEach((td) => (td.onclick = () => openBalanceDialog(td.dataset.bal)));
+  v.querySelectorAll('td.name.tm').forEach((td) => (td.onclick = () => openTeamDialog(td.dataset.emp)));
 }
 
 // ---------------- الكتابة مع السجل ----------------

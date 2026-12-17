@@ -260,6 +260,10 @@ nav::-webkit-scrollbar { display: none; }
   dialog { margin: auto; left: env(viewport-segment-left 1 0); right: 0; width: min(480px, calc(env(viewport-segment-width 1 0) - 24px)); border-radius: 10px; }
   .narrow { margin-left: auto; margin-right: max(12px, calc((env(viewport-segment-width 1 0) - 420px) / 2)); }
 }
+/* فريق ALL: الاسم يفتح تغيير الفريق للمشرف والقائد */
+td.name.tm { cursor: pointer; text-decoration: underline dotted #9aa3b5; text-underline-offset: 3px; }
+.allb { display: inline-block; font-size: 10px; font-weight: 600; padding: 0 5px; margin-inline-start: 4px; border-radius: 6px; background: #e3eefb; color: #1f4f8a; vertical-align: middle; }
+
 /* الفليب نص مفتوح (وضع الطاولة): النوافذ بالنص الفوقي */
 @media (vertical-viewport-segments: 2) {
   dialog { margin: 8px auto auto; top: 0; bottom: auto; max-height: calc(env(viewport-segment-height 0 0) - 16px); border-radius: 10px; }
