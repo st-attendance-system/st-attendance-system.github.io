@@ -9,7 +9,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig, ALLOWED_EMAIL_DOMAIN } from './config.js';
 const CHECKER_EMAIL = 'checker@st-attendance-sys.firebaseapp.com'; // حساب الفحص الأسبوعي (آلي، يقرأ بس)
-import { STATUSES, AUTO_STATUSES, OFF_STATUSES, SHIFTS, PERIODS, HOLIDAYS, EVENTS, SECTION_ORDER, FIRST_MONTH, LAST_MONTH, LEAVE_YEAR, LEAVE_BASE } from './defaults.js';
+import { STATUSES, AUTO_STATUSES, OFF_STATUSES, SHIFTS, PERIODS, HOLIDAYS, EVENTS, SECTION_ORDER, FIRST_MONTH, LAST_MONTH, LEAVE_YEAR, LEAVE_BASE, PROOF_WORKDAYS } from './defaults.js';
 // الحالات اللي أوقفها الأدمن (ما يختارها القادة)
 const offStatuses = () => S.calendar.offStatuses || [];
 import {
@@ -383,7 +383,7 @@ function setView(v) {
   else if (v === 'dist') { loadDist(); return; }
   else if (v === 'coverage') subscribeRange(...monthEdges(S.month));
   else if (v === 'pending') subscribePending();
-  else if (v === 'report') { repFix(); subscribeRange(S.rep.from, S.rep.to); }
+  else if (v === 'report') { repFix(); repSub(); }
   render();
 }
 function monthEdges(ym) { const d = monthDates(ym); return [d[0], d[d.length - 1]]; }
@@ -2005,11 +2005,18 @@ const REP_KINDS = {
   abs: { title: 'تقرير الغياب', sts: ['Pending Proof', 'Unexcused'], total: 'إجمالي الغياب', none: 'ما فيه غياب بهالفترة.' },
   leave: { title: 'تقرير الإجازات', sts: ['Vacation', 'Sick Leave'], total: 'إجمالي الإجازات', none: 'ما فيه إجازات بهالفترة.' },
   exc: { title: 'تقرير الاستئذانات والمهام', sts: ['Excuse', 'Task'] },
+  chk: { title: 'ملاحظات الفحص', mgmt: true },
 };
+const repKinds = () => Object.entries(REP_KINDS).filter(([, x]) => !x.mgmt || seesAll());
+// الأشهر اللي يحتاجها التقرير: ملاحظات الفحص = الشهر الماضي والحالي والجاي (نفس الفحص الأسبوعي)
+function repSub() {
+  if (S.rep.kind === 'chk') { const m = todayRiyadh().slice(0, 7); subscribeMonths([prevMonth(m), m, addDays(monthEdges(m)[1], 1).slice(0, 7)]); }
+  else subscribeRange(S.rep.from, S.rep.to);
+}
 const REP_HOT = ['Pending Proof', 'Unexcused'];
 function repFix() {
   if (!S.rep) { const t = todayRiyadh(), m = t.slice(0, 7) < FIRST_MONTH ? FIRST_MONTH : t.slice(0, 7) > LAST_MONTH ? LAST_MONTH : t.slice(0, 7); const [a, b] = monthEdges(m); S.rep = { from: a, to: b, section: '' }; }
-  if (!REP_KINDS[S.rep.kind]) S.rep.kind = 'abs';
+  if (!REP_KINDS[S.rep.kind] || (REP_KINDS[S.rep.kind].mgmt && !seesAll())) S.rep.kind = 'abs';
   const min = FIRST_MONTH + '-01', max = monthEdges(LAST_MONTH)[1];
   if (S.rep.from < min) S.rep.from = min; if (S.rep.to > max) S.rep.to = max;
   if (S.rep.to < S.rep.from) S.rep.to = S.rep.from;
@@ -2055,10 +2062,11 @@ const repNum = (n) => (Math.round(n * 10) / 10).toString();
 function renderReport(v) {
   if (role() === 'viewer') { v.innerHTML = ''; return; }
   repFix();
+  if (S.rep.kind === 'chk') return renderChecks(v);
   const K = REP_KINDS[S.rep.kind], R = reportData(), cols = R.cols;
   const hd = cols.map((st) => { const si = statusInfo(st); return `<th style="background:${si.color};color:${si.fg}" title="${esc(si.ar)}">${esc(st)}</th>`; }).join('');
   const cell = (c, st) => { const n = c[st] || 0; const si = statusInfo(st); return `<td class="num"${n && REP_HOT.includes(st) ? ` style="background:${si.color};color:${si.fg};font-weight:700"` : ''}>${n || ''}</td>`; };
-  const tabs = `<nav class="subtabs">${Object.entries(REP_KINDS).map(([k, x]) => `<button type="button" data-rk="${k}" class="${S.rep.kind === k ? 'on' : ''}">${x.title}</button>`).join('')}</nav>`;
+  const tabs = `<nav class="subtabs">${repKinds().map(([k, x]) => `<button type="button" data-rk="${k}" class="${S.rep.kind === k ? 'on' : ''}">${x.title}</button>`).join('')}</nav>`;
   const bar = `<div class="bar"><span>من</span> <input type="date" id="rFrom" value="${S.rep.from}" min="${FIRST_MONTH}-01" max="${monthEdges(LAST_MONTH)[1]}">
     <span>إلى</span> <input type="date" id="rTo" value="${S.rep.to}" min="${FIRST_MONTH}-01" max="${monthEdges(LAST_MONTH)[1]}">
     <button type="button" id="rThis">هذا الشهر</button><button type="button" id="rPrev">الشهر الماضي</button>
@@ -2084,14 +2092,17 @@ function renderReport(v) {
       <div class="card wide"><h3>الأشخاص <span class="muted">(${R.people.length})</span></h3><div class="tblwrap"><table class="list rep"><thead><tr><th>الاسم</th><th>القسم</th><th>الفريق</th><th>Role</th>${hd}<th>${K.total}</th></tr></thead><tbody>${ppl || `<tr><td colspan="${cols.length + 5}" class="muted">${K.none}</td></tr>`}</tbody></table></div></div>`;
   }
   v.innerHTML = tabs + bar + body;
-  const go = () => { repFix(); subscribeRange(S.rep.from, S.rep.to); render(); };
-  v.querySelectorAll('[data-rk]').forEach((b) => (b.onclick = () => { S.rep.kind = b.dataset.rk; render(); }));
+  const go = () => { repFix(); repSub(); render(); };
+  repTabsWire(v);
   $('rFrom').onchange = (ev) => { if (ev.target.value) { S.rep.from = ev.target.value; go(); } };
   $('rTo').onchange = (ev) => { if (ev.target.value) { S.rep.to = ev.target.value; go(); } };
   $('rThis').onclick = () => { const m = todayRiyadh().slice(0, 7); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
   $('rPrev').onclick = () => { const m = prevMonth(todayRiyadh().slice(0, 7)); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
   $('rSec').onchange = (ev) => { S.rep.section = ev.target.value; render(); };
   $('rXls').onclick = () => exportReport(R);
+}
+function repTabsWire(v) {
+  v.querySelectorAll('[data-rk]').forEach((b) => (b.onclick = () => { const was = S.rep.kind; S.rep.kind = b.dataset.rk; repFix(); if ((was === 'chk') !== (S.rep.kind === 'chk')) repSub(); render(); }));
 }
 async function exportReport(R) {
   if (role() === 'viewer') return;
@@ -2135,6 +2146,126 @@ async function exportReport(R) {
   }
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `${K.title} ${S.rep.from} - ${S.rep.to}.xlsx`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+// ---------------- ملاحظات الفحص (للإدارة والأدمن بس) ----------------
+// نفس اللي يفحصه الفحص الأسبوعي والشهري، بس كل ملاحظة بتفاصيلها كاملة: سطر لكل موظف/فريق بكل يوم، ولكل الفرق.
+// يشتغل بصلاحية الحساب الداخل نفسه (الإدارة والأدمن يقرون كل الأقسام). طلب عاصم 17 ديسمبر.
+const CHK_T = {
+  proof: `بانتظار الإثبات تعدى ${PROOF_WORKDAYS} أيام عمل`,
+  cov: 'الإجازات تعدت حد الغياب',
+  covNone: 'حدود الغياب ما انحطت',
+  req: 'طلب تعديل ينتظر اعتماد',
+  shift: 'شفت ناقص قبل القفل',
+  r1: 'المشرف والقائد إجازة بنفس اليوم',
+  r2: 'القائد والـ Co-Leader إجازة بنفس اليوم',
+  r3: 'الإجازات تعدت حد الفريق بنفس الشفت',
+  sub: 'إجازة بدون موظف بديل',
+};
+function checkNotes() {
+  const now = new Date(), today = todayRiyadh(), ym = today.slice(0, 7);
+  const nextYm = addDays(monthEdges(ym)[1], 1).slice(0, 7), end = monthEdges(nextYm)[1];
+  const hs = holidaySet(), days = datesBetween(today, end).filter((k) => isWorkday(k, hs));
+  const acts = actEmps(), rows = [];
+  const add = (t, x) => rows.push({ t, sec: '', team: '', name: '', email: '', k: '', det: '', ...x });
+  const nmOf = (em) => S.employees.get(em)?.nameAr || em;
+  const st = (e, k) => effective(S.recs.get(`${e.email}_${k}`))?.status;
+  const onLeave = (e, k) => COV_ST.includes(st(e, k));
+  const people = (xs) => ({ name: xs.map((x) => x.nameAr).join('، '), email: xs.map((x) => x.email).join('، ') });
+  // 1) بانتظار الإثبات تعدى المهلة
+  for (const r of S.recs.values()) {
+    if (r.status !== 'Pending Proof' || !r.proofDeadline) continue;
+    const dl = r.proofDeadline.toDate ? r.proofDeadline.toDate() : new Date(r.proofDeadline);
+    if (!(now > dl)) continue;
+    const e = S.employees.get(r.empId);
+    add('proof', { sec: e?.sheet || r.sheet || '', team: e?.team || '', name: nmOf(r.empId), email: r.empId, k: r.date, det: `آخر موعد للإثبات ${todayRiyadh(dl)}، وتحولت Unexcused` });
+  }
+  // 2) التغطية: من اليوم لآخر الشهر الجاي
+  const anyLim = Object.keys(S.cov?.sections || {}).length || Object.keys(S.cov?.teams || {}).length;
+  if (!anyLim) add('covNone', { det: 'حدود الغياب ما انحطت في الإعدادات، فما انفحصت التغطية.' });
+  for (const sh of allSectionKeys()) for (const k of days) for (const i of covDayIssues(sh, k, (e) => onLeave(e, k))) {
+    const mem = i.scope.startsWith('قسم') ? covMembers(sh) : covMembers(sh).filter((e) => `فريق ${e.team} (${sh})` === i.scope);
+    add('cov', { sec: sh, team: i.scope.startsWith('قسم') ? 'القسم كله' : i.scope.replace(/^فريق /, '').replace(/ \(.*\)$/, ''), ...people(mem.filter((e) => onLeave(e, k))), k, det: `${i.n} من ${i.size} إجازة (${fmtPct(i.pct)}) والحد ${fmtPct(i.lim)}` });
+  }
+  // 3) طلبات التعديل اللي تنتظر اعتماد
+  for (const r of S.reqs || []) {
+    if (r.state !== 'pending') continue;
+    const e = S.employees.get(r.empId), at = r.at?.toDate ? r.at.toDate() : null, age = at ? Math.floor((now - at) / 86400e3) : null;
+    const what = r.kind === 'assign' ? assignReqText(r) : r.kind === 'shift' ? `تغيير الشفت: ${r.before || 'فاضي'} ← ${r.shift || 'فاضي'}` : `${r.status}${reqDetail(r) ? ` (${reqDetail(r)})` : ''}`;
+    add('req', { sec: r.group || e?.sheet || '', team: e?.team || '', name: nmOf(r.empId), email: r.empId || '', k: reqDays(r), det: `${what}. سبب التأخير: ${r.lateReason || '—'}. الطالب: ${nmOf(r.by)}${at ? ` بتاريخ ${todayRiyadh(at)}` : ''}${age != null ? ` (له ${age} يوم)` : ''}` });
+  }
+  // 4) شفتات الفترة الجاية: من يوم 25 لين تبدأ الفترة، وعمود رمضان لو يبدأ داخلها
+  if (+today.slice(8) >= 25) {
+    const per = [...(S.calendar.periods || PERIODS)].sort((a, b) => a.from.localeCompare(b.from)).find((x) => x.from > `${ym}-25`);
+    if (per && today < per.from) {
+      const cols = [{ key: per.key, label: `شفتات فترة ${per.name || per.key}` }, ...ramadanPeriods().filter((r) => r.from >= per.from && r.from <= per.to).map((r) => ({ key: r.key, label: 'عمود رمضان' }))];
+      for (const c of cols) for (const e of acts) if (!isFlex(e) && !e.shifts?.[c.key]) add('shift', { sec: e.sheet, team: e.team || '', name: e.nameAr, email: e.email, k: per.from, det: `${c.label} فاضي، والجدول يقفل ${per.from}` });
+    }
+  }
+  // 5) قيود جدولة الإجازات: من اليوم لآخر الشهر الجاي
+  const lim = teamShiftLim(), teams = new Map();
+  for (const e of acts) { const tk = `${e.sheet}|${teamOf(e)}`; teams.set(tk, [...(teams.get(tk) || []), e]); }
+  for (const k of days) {
+    for (const [sh, sec] of Object.entries(S.sections)) {
+      const sups = (sec.supervisors || []).map((m) => S.employees.get(m)).filter((x) => x && onLeave(x, k));
+      const leads = (sec.leads || []).map((m) => S.employees.get(m)).filter((x) => x && onLeave(x, k) && !sups.includes(x));
+      if (sups.length && leads.length) add('r1', { sec: sh, ...people([...sups, ...leads]), k, det: `المشرف: ${sups.map((x) => x.nameAr).join('، ')}. القائد: ${leads.map((x) => x.nameAr).join('، ')}` });
+    }
+    for (const [tk, mem] of teams) {
+      const [sh, t] = tk.split('|'), off = mem.filter((e) => onLeave(e, k));
+      if (!off.length) continue;
+      const tl = off.filter(isTeamLeader), co = off.filter(isCoLead);
+      if (tl.length && co.length) add('r2', { sec: sh, team: t || 'القسم كله', ...people([...tl, ...co]), k, det: `القائد: ${tl.map((x) => x.nameAr).join('، ')}. الـ Co-Leader: ${co.map((x) => x.nameAr).join('، ')}` });
+      const bySh = new Map(); for (const e of mem) { const s = dayShift(e, k); if (s) bySh.set(s, [...(bySh.get(s) || []), e]); }
+      for (const [s, g] of bySh) {
+        if (g.length < 2) continue;
+        const o = g.filter((e) => onLeave(e, k)), pct = (o.length / g.length) * 100;
+        if (pct > lim) add('r3', { sec: sh, team: `${t || 'القسم كله'}${s !== 'flex' ? ` (شفت ${s})` : ' (مرن)'}`, ...people(o), k, det: `${o.length} من ${g.length} إجازة (${fmtPct(pct)}) والحد ${fmtPct(lim)}` });
+      }
+    }
+    for (const e of acts) { const c = S.recs.get(`${e.email}_${k}`); if (c && st(e, k) === 'Vacation' && !c.sub) add('sub', { sec: e.sheet, team: e.team || '', name: e.nameAr, email: e.email, k, det: 'إجازة بدون موظف بديل' }); }
+  }
+  const order = Object.keys(CHK_T);
+  rows.sort((a, b) => order.indexOf(a.t) - order.indexOf(b.t) || String(a.k).localeCompare(String(b.k)) || a.sec.localeCompare(b.sec) || String(a.name).localeCompare(String(b.name), 'ar'));
+  const byT = {}; for (const r of rows) byT[r.t] = (byT[r.t] || 0) + 1;
+  return { today, end, rows, byT, lim };
+}
+const chkLabel = (t, lim) => (t === 'r3' ? `الإجازات تعدت ${lim}% من الفريق بنفس الشفت` : CHK_T[t]);
+const CHK_MAX = 400;
+function renderChecks(v) {
+  if (!seesAll()) { S.rep.kind = 'abs'; return render(); }
+  const R = checkNotes();
+  const tabs = `<nav class="subtabs">${repKinds().map(([k, x]) => `<button type="button" data-rk="${k}" class="${S.rep.kind === k ? 'on' : ''}">${x.title}</button>`).join('')}</nav>`;
+  const bar = `<div class="bar"><span class="muted">نفس الفحص الأسبوعي والشهري، لكل الفرق. الإجازات والقيود من اليوم ${R.today} لين ${R.end}.</span><span class="sp"></span><button type="button" id="rXls" class="primary">تصدير Excel</button></div>`;
+  const stats = Object.keys(CHK_T).filter((t) => R.byT[t]).map((t) => `<div>${esc(chkLabel(t, R.lim))}<b>${R.byT[t]}</b></div>`).join('');
+  const tr = R.rows.slice(0, CHK_MAX).map((r) => `<tr><td>${esc(chkLabel(r.t, R.lim))}</td><td>${esc(r.sec)}</td><td>${esc(r.team)}</td><td>${esc(r.name)}</td><td>${esc(r.k)}</td><td>${esc(r.det)}</td></tr>`).join('');
+  v.innerHTML = tabs + bar + (R.rows.length ? `<div class="stats">${stats}</div>
+    <div class="card wide"><h3>كل الملاحظات <span class="muted">(${R.rows.length})</span></h3>${R.rows.length > CHK_MAX ? `<p class="muted">يظهر هنا أول ${CHK_MAX}، والكل في ملف Excel.</p>` : ''}
+    <div class="tblwrap"><table class="list rep"><thead><tr><th>الملاحظة</th><th>القسم</th><th>الفريق</th><th>الاسم</th><th>التاريخ</th><th>التفاصيل</th></tr></thead><tbody>${tr}</tbody></table></div></div>`
+    : '<p class="muted">ما فيه ملاحظات. كل شي سليم.</p>');
+  repTabsWire(v);
+  $('rXls').onclick = () => exportChecks(R);
+}
+async function exportChecks(R) {
+  if (!seesAll()) return;
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const s1 = wb.addWorksheet('الملاحظات', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }] });
+  s1.addRow([`ملاحظات الفحص (${R.today}): ${R.rows.length} ملاحظة. الإجازات والقيود من ${R.today} إلى ${R.end}`]).font = { bold: true };
+  s1.addRow(['الملاحظة', 'القسم', 'الفريق', 'الاسم', 'الايميل', 'التاريخ', 'اليوم', 'التفاصيل']).font = { bold: true };
+  for (const r of R.rows) s1.addRow([chkLabel(r.t, R.lim), r.sec, r.team, r.name, r.email, r.k, /^\d{4}-\d{2}-\d{2}$/.test(r.k) ? DAY_AR[dayOfWeek(r.k)] : '', r.det]);
+  [34, 14, 22, 36, 34, 14, 10, 70].forEach((w, i) => (s1.getColumn(i + 1).width = w));
+  s1.getColumn(8).alignment = { wrapText: true, vertical: 'top' };
+  const s2 = wb.addWorksheet('العدد', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
+  const secs = [...new Set(R.rows.map((r) => r.sec).filter(Boolean))].sort();
+  s2.addRow(['الملاحظة', 'العدد', ...secs]).font = { bold: true };
+  for (const t of Object.keys(CHK_T)) {
+    if (!R.byT[t]) continue;
+    s2.addRow([chkLabel(t, R.lim), R.byT[t], ...secs.map((sh) => R.rows.filter((r) => r.t === t && r.sec === sh).length)]);
+  }
+  s2.getColumn(1).width = 40;
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `ملاحظات الفحص ${R.today}.xlsx`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function renderExport(v) {
