@@ -270,3 +270,5 @@ td.name.tm { cursor: pointer; text-decoration: underline dotted #9aa3b5; text-un
   dialog { margin: 8px auto auto; top: 0; bottom: auto; max-height: calc(env(viewport-segment-height 0 0) - 16px); border-radius: 10px; }
   .gridwrap { max-height: calc(env(viewport-segment-height 0 0) - 60px); }
 }
+/* 25 ديسمبر 2026: وقت الشفت إنجليزي، فينقرا من اليسار (كان يطلع «AM - 6 PM 10») */
+td.shift:not(.flex) { direction: ltr; unicode-bidi: isolate; }

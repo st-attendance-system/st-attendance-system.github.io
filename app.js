@@ -2002,6 +2002,7 @@ function calendarRules(periods, holidays = S.calendar.holidays, events = calEven
 // - تقرير الاستئذانات والمهام: سطر لكل يوم استئذان أو مهمة بالوقت والساعات والسبب/نوع المهمة.
 // يُحسب بأيام العمل بس. العطلة الرسمية والتكليف ما تنحسب.
 const REP_KINDS = {
+  month: { title: 'الملخص الشهري' },
   abs: { title: 'تقرير الغياب', sts: ['Pending Proof', 'Unexcused'], total: 'إجمالي الغياب', none: 'ما فيه غياب بهالفترة.' },
   leave: { title: 'تقرير الإجازات', sts: ['Vacation', 'Sick Leave'], total: 'إجمالي الإجازات', none: 'ما فيه إجازات بهالفترة.' },
   exc: { title: 'تقرير الاستئذانات والمهام', sts: ['Excuse', 'Task'] },
@@ -2017,7 +2018,7 @@ function repSub() {
 const REP_HOT = ['Pending Proof', 'Unexcused'];
 function repFix() {
   if (!S.rep) { const t = todayRiyadh(), m = t.slice(0, 7) < FIRST_MONTH ? FIRST_MONTH : t.slice(0, 7) > LAST_MONTH ? LAST_MONTH : t.slice(0, 7); const [a, b] = monthEdges(m); S.rep = { from: a, to: b, section: '' }; }
-  if (!REP_KINDS[S.rep.kind] || (REP_KINDS[S.rep.kind].mgmt && !seesAll())) S.rep.kind = 'abs';
+  if (!REP_KINDS[S.rep.kind] || (REP_KINDS[S.rep.kind].mgmt && !seesAll())) S.rep.kind = 'month';
   const min = FIRST_MONTH + '-01', max = monthEdges(LAST_MONTH)[1];
   if (S.rep.from < min) S.rep.from = min; if (S.rep.to > max) S.rep.to = max;
   if (S.rep.to < S.rep.from) S.rep.to = S.rep.from;
@@ -2063,6 +2064,7 @@ const repNum = (n) => (Math.round(n * 10) / 10).toString();
 function renderReport(v) {
   if (role() === 'viewer') { v.innerHTML = ''; return; }
   repFix();
+  if (S.rep.kind === 'month') return renderMonthSum(v);
   if (S.rep.kind === 'chk') return renderChecks(v);
   if (S.rep.kind === 'full') return renderFull(v);
   const K = REP_KINDS[S.rep.kind], R = reportData(), cols = R.cols;
@@ -2102,6 +2104,60 @@ function renderReport(v) {
   $('rPrev').onclick = () => { const m = prevMonth(todayRiyadh().slice(0, 7)); [S.rep.from, S.rep.to] = monthEdges(m); go(); };
   $('rSec').onchange = (ev) => { S.rep.section = ev.target.value; render(); };
   $('rXls').onclick = () => exportReport(R);
+}
+// ---------------- الملخص الشهري (إضافة 25 ديسمبر 2026) ----------------
+// سطر لكل موظف: الشفت، أيام العمل، عدد كل حالة، ونسبة الحضور. يصدّر Excel بثلاث أوراق: الأقسام، الموظفين، الشفتات.
+// نسبة الحضور = (حاضر + عن بُعد + مهمة + استئذان) من أيام عمل الموظف. «خارج الجدول» ما ينحسب من أيامه.
+const MS_COLS = ['Active', 'Online', 'Task', 'Excuse', 'Vacation', 'Sick Leave', 'Pending Proof', 'Unexcused'];
+const MS_IN = ['Active', 'Online', 'Task', 'Excuse'];
+const msRate = (c) => { const base = MS_COLS.reduce((n, k) => n + (c[k] || 0), 0); return base ? Math.round((MS_IN.reduce((n, k) => n + (c[k] || 0), 0) / base) * 1000) / 10 : null; };
+function monthSumData() {
+  const { from, to, section } = S.rep, days = datesBetween(from, to), hs = holidaySet(), people = [];
+  // الشهر ممكن يكون فيه فترتين شفت (مثال: 31 يناير يتبع شفت فبراير)
+  const pers = [...S.calendar.periods, ...ramadanPeriods()].filter((p) => p.from <= to && p.to >= from).sort((a, b) => a.from.localeCompare(b.from));
+  for (const sh of section ? [section] : sectionKeys()) for (const e of empsOf(sh)) {
+    const c = {}; let asg = 0;
+    for (const k of days) { const x = effOf(e, k); if (!x) continue; if (x.hol) { if (x.status === 'Assigned') asg++; continue; } if (isWeekend(k)) continue; c[x.status] = (c[x.status] || 0) + 1; }
+    people.push({ e, c, asg, rate: msRate(c), shifts: pers.map((p) => shiftOf(e, p.key)) });
+  }
+  const groups = [...new Set(people.map((p) => p.e.sheet))].map((sheet) => { const l = people.filter((p) => p.e.sheet === sheet), c = {}; for (const p of l) for (const [k, n] of Object.entries(p.c)) c[k] = (c[k] || 0) + n; return { sheet, n: l.length, c, rate: msRate(c), asg: l.reduce((n, p) => n + p.asg, 0) }; });
+  return { from, to, pers, people, groups, work: days.filter((k) => isWorkday(k, hs)).length, hol: days.filter((k) => hs.has(k) && !isWeekend(k)).length, planned: to > todayRiyadh() };
+}
+const monthName = (m) => `${MONTH_AR[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
+function renderMonthSum(v) {
+  const m = S.rep.from.slice(0, 7), [a, b] = monthEdges(m);
+  if (S.rep.from !== a || S.rep.to !== b) { S.rep.from = a; S.rep.to = b; repSub(); }
+  const R = monthSumData(), all = {}; for (const g of R.groups) for (const [k, n] of Object.entries(g.c)) all[k] = (all[k] || 0) + n;
+  const hd = MS_COLS.map((st) => { const si = statusInfo(st); return `<th style="background:${si.color};color:${si.fg}">${esc(si.ar)}</th>`; }).join('');
+  const cells = (c) => MS_COLS.map((st) => `<td class="num"${c[st] && REP_HOT.includes(st) ? ' style="font-weight:700;color:#991b1b"' : ''}>${c[st] || ''}</td>`).join('');
+  const pct = (x) => (x == null ? '—' : x + '%');
+  v.innerHTML = `<nav class="subtabs">${repKinds().map(([k, x]) => `<button type="button" data-rk="${k}" class="${k === 'month' ? 'on' : ''}">${x.title}</button>`).join('')}</nav>
+    <div class="bar"><label>الشهر <select id="msM">${monthsBetween(FIRST_MONTH + '-01', LAST_MONTH + '-01').map((x) => `<option value="${x}" ${x === m ? 'selected' : ''}>${monthName(x)}</option>`).join('')}</select></label>
+      <select id="rSec">${sectionOptions().replace(/ selected/g, '').replace(`value="${esc(S.rep.section)}"`, `value="${esc(S.rep.section)}" selected`)}</select><span class="sp"></span><button type="button" id="rXls" class="primary">تصدير Excel</button></div>
+    <p class="muted">${R.planned ? 'الشهر ما خلص: الأيام الجاية محسوبة حضور إلا اللي مسجل لها إجازة. ' : ''}أيام العمل ${R.work}${R.hol ? `، والعطل الرسمية ${R.hol}` : ''}. ${R.pers.length ? 'فترات الشفت بهالشهر: ' : 'ما فيه فترات شفت مسجلة لهالشهر'}${R.pers.map((p) => `${esc(p.name)} (${p.from} إلى ${p.to})`).join('، ')}.</p>
+    <div class="stats"><div>الموظفين<b>${R.people.length}</b></div><div>نسبة الحضور<b>${pct(msRate(all))}</b></div><div>أيام إجازة<b>${all.Vacation || 0}</b></div><div>أيام مرضية<b>${all['Sick Leave'] || 0}</b></div><div>غياب<b>${(all['Pending Proof'] || 0) + (all.Unexcused || 0)}</b></div></div>
+    <div class="card wide"><h3>الأقسام</h3><div class="tblwrap"><table class="list rep"><thead><tr><th>القسم</th><th>الموظفين</th>${hd}<th>تكليف بالعطل</th><th>الحضور</th></tr></thead><tbody>${R.groups.map((g) => `<tr><td><b>${esc(g.sheet)}</b></td><td class="num">${g.n}</td>${cells(g.c)}<td class="num">${g.asg || ''}</td><td class="num"><b>${pct(g.rate)}</b></td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card wide"><h3>الموظفين <span class="muted">(${R.people.length})</span></h3><div class="tblwrap"><table class="list rep"><thead><tr><th>الاسم</th><th>القسم</th><th>الفريق</th>${R.pers.map((p) => `<th>شفت ${esc(p.name)}</th>`).join('')}${hd}<th>الحضور</th></tr></thead><tbody>${R.people.map((p) => `<tr><td>${esc(p.e.nameAr)}</td><td>${esc(p.e.sheet)}</td><td>${esc(p.e.team || '')}</td>${p.shifts.map((x) => `<td dir="ltr" style="text-align:right;white-space:nowrap">${esc(x) || '<span class="muted">فاضي</span>'}</td>`).join('')}${cells(p.c)}<td class="num"><b>${pct(p.rate)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
+  repTabsWire(v);
+  $('msM').onchange = (ev) => { [S.rep.from, S.rep.to] = monthEdges(ev.target.value); repSub(); render(); };
+  $('rSec').onchange = (ev) => { S.rep.section = ev.target.value; render(); };
+  $('rXls').onclick = () => exportMonthSum(R, m);
+}
+async function exportMonthSum(R, m) {
+  if (!window.ExcelJS) return toast('مكتبة Excel ما تحملت، حدّث الصفحة');
+  const wb = new ExcelJS.Workbook(); wb.views = [{ rightToLeft: true }];
+  const sheet = (name, title, head, rows, widths) => {
+    const ws = wb.addWorksheet(name, { views: [{ rightToLeft: true, state: 'frozen', ySplit: 2, xSplit: 1 }] });
+    ws.addRow([title]).font = { bold: true, size: 13 };
+    const h = ws.addRow(head); h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A3456' } }; c.alignment = { horizontal: 'center', wrapText: true }; });
+    rows.forEach((r) => ws.addRow(r)); widths.forEach((w, i) => (ws.getColumn(i + 1).width = w)); return ws;
+  };
+  const st = MS_COLS.map((k) => statusInfo(k).ar), n = (c) => MS_COLS.map((k) => c[k] || 0), rt = (x) => (x == null ? null : x / 100), T = `الملخص الشهري: ${monthName(m)}، أيام العمل ${R.work}${R.planned ? ' (الشهر ما خلص، والأيام الجاية محسوبة حضور)' : ''}`;
+  const a = sheet('الأقسام', T, ['القسم', 'الموظفين', ...st, 'تكليف بالعطل', 'نسبة الحضور'], R.groups.map((g) => [g.sheet, g.n, ...n(g.c), g.asg, rt(g.rate)]), [20, 11, ...st.map(() => 12), 13, 13]);
+  const b = sheet('الموظفين', T, ['الاسم', 'الايميل', 'القسم', 'الفريق', 'الدور', ...st, 'تكليف بالعطل', 'نسبة الحضور'], R.people.map((p) => [p.e.nameAr, p.e.email, p.e.sheet, p.e.team || '', jobRole(p.e), ...n(p.c), p.asg, rt(p.rate)]), [28, 26, 13, 16, 13, ...st.map(() => 12), 13, 13]);
+  a.getColumn(st.length + 4).numFmt = '0.0%'; b.getColumn(st.length + 7).numFmt = '0.0%';
+  sheet('الشفتات', `الشفتات: ${monthName(m)}`, ['الاسم', 'القسم', 'الفريق', ...R.pers.map((p) => `${p.name}: ${p.from} إلى ${p.to}`)], R.people.map((p) => [p.e.nameAr, p.e.sheet, p.e.team || '', ...p.shifts]), [28, 13, 16, ...R.pers.map(() => 34)]);
+  const buf = await wb.xlsx.writeBuffer(), l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([buf])); l.download = `الملخص الشهري ${m}.xlsx`; l.click(); setTimeout(() => URL.revokeObjectURL(l.href), 5000);
 }
 function repTabsWire(v) {
   v.querySelectorAll('[data-rk]').forEach((b) => (b.onclick = () => { const was = S.rep.kind; S.rep.kind = b.dataset.rk; repFix(); if ((was === 'chk') !== (S.rep.kind === 'chk')) repSub(); render(); }));
